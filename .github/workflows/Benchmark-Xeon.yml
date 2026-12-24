@@ -109,16 +109,12 @@ jobs:
       - name: Reject non-target CPU runners
         id: cpu
         run: |
+          EXPECTED="XEON(R) 6973P-C"
           CPU=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//;s/ *$//')
           echo "CPU: $CPU"
-          FLAGS=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2-) "
-          MISSING=""
-          for flag in avx512f avx512bw avx512cd avx512dq avx512vl; do
-            [[ "$FLAGS" == *" $flag "* ]] || MISSING="$MISSING $flag"
-          done
-          if [[ "${CPU^^}" != *XEON* || -n "$MISSING" ]]; then
+          if [[ "${CPU^^}" != *"$EXPECTED"* ]]; then
             echo "rejected=true" >> "$GITHUB_OUTPUT"
-            echo "Landed on $CPU instead of an AVX-512 Xeon on attempt $ATTEMPT, aborting so this leg reruns on a different runner." >&2
+            echo "Landed on $CPU instead of $EXPECTED on attempt $ATTEMPT, aborting so this leg reruns on a different runner." >&2
             exit 1
           fi
 
