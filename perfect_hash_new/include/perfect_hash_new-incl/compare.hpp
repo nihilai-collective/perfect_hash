@@ -140,9 +140,10 @@ namespace perfect_hash_new::internal {
 #if defined(__GNUC__) && defined(__x86_64__)
 		if !consteval {
 			uint64_t index;
-			__asm__("leaq -8(,%[length],8), %[index]\n\tleaq (,%[index],8), %[index]\n\tleaq %c[offset](%[byte],%[index],4), %[index]"
+			__asm__("imulq $256, %[length], %[index]\n\tleaq %c[offset](%[index],%[byte]), %[index]"
 				: [index] "=&r"(index)
-				: [length] "r"(length), [byte] "r"(byte), [offset] "i"(-static_cast<int64_t>(lowestByte)));
+				: [length] "r"(length), [byte] "r"(byte), [offset] "i"(-256 - static_cast<int64_t>(lowestByte))
+				: "cc");
 			return index;
 		}
 #endif
