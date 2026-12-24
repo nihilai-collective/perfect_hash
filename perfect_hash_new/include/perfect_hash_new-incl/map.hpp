@@ -60,6 +60,8 @@ namespace perfect_hash_new {
 	template<typename value_type_new, uint64_t keyCount, internal::lookup_plan plan> struct map {
 		using value_type = value_type_new;
 
+		static constexpr uint64_t paddedLength{ std::bit_ceil(internal::spanFor(plan)) };
+
 		alignas(64) std::array<std::array<char, plan.rowSize>, plan.tableSize> rows{};
 		std::array<value_type, plan.tableSize> values{};
 		std::array<uint16_t, plan.checkLength ? plan.tableSize : 1> lengths{};
@@ -72,7 +74,7 @@ namespace perfect_hash_new {
 			}
 			std::array<bool, plan.tableSize> used{};
 			for (uint64_t x{ 0 }; x < keyCount; ++x) {
-				std::array<char, std::bit_ceil(plan.maxLength < 8 ? 8 : plan.maxLength)> padded{};
+				std::array<char, paddedLength> padded{};
 				for (uint64_t y{ 0 }; y < keysNew[x].size(); ++y) {
 					padded[y] = keysNew[x][y];
 				}
@@ -82,14 +84,14 @@ namespace perfect_hash_new {
 				}
 				used[slot]	 = true;
 				values[slot] = valuesNew[x];
-				for (uint64_t y{ 0 }; y < keysNew[x].size(); ++y) {
-					rows[slot][y] = padded[y];
-				}
+				storeRow(slot, padded);
 				if constexpr (plan.checkLength) {
 					lengths[slot] = static_cast<uint16_t>(keysNew[x].size());
 				}
 			}
-			poisonEmptyRows(used);
+			if constexpr (!plan.checkLength) {
+				poisonEmptyRows(used);
+			}
 		}
 
 		static constexpr uint64_t size() noexcept {
@@ -114,7 +116,7 @@ namespace perfect_hash_new {
 			constexpr std::string_view featureNames[]{ "word", "front", "back", "front^back", "word^back" };
 			return std::string{ algorithm_name() } + " " + std::to_string(plan.windowSize) + "x" + std::to_string(plan.windowCount) + "; feature = " +
 				std::string{ featureNames[static_cast<uint64_t>(plan.feature)] } + " (" + std::to_string(plan.featureSize) + " bytes @ " + std::to_string(plan.featureOffset) +
-				"), length << " + std::to_string(plan.lengthShift) + "; slots = " + std::to_string(plan.tableSize) + (plan.checkLength ? "; explicit length" : "; length implied");
+				"), length << " + std::to_string(plan.lengthShift) + (plan.hash == internal::hash_types::bit_window ? "; bits >> " + std::to_string(plan.bitShift) : std::string{ "; multiply" }) + "; slots = " + std::to_string(plan.tableSize) + (plan.checkLength ? "; explicit length" : "; length implied");
 		}
 
 		constexpr bool contains(std::string_view key) const noexcept {
@@ -145,34 +147,43 @@ namespace perfect_hash_new {
 					if constexpr (plan.windowSize == 16) {
 						return finish(internal::allSet(internal::chunk_windows<plan, 0>::impl(data, rows[slot].data(), length)), slot, length);
 					} else {
-						return finish(internal::scalar_windows<plan, 0>::impl(data, rows[slot].data(), length) == 0, slot, length);
+						return finish(internal::isZero(internal::scalar_windows<plan, 0>::impl(data, rows[slot].data(), length)), slot, length);
 					}
 				}
 			}
 		}
 
 	  protected:
-		consteval void poisonEmptyRows(std::array<bool, plan.tableSize>& used) {
-			uint64_t remaining{ plan.tableSize - keyCount };
-			for (uint64_t candidate{ 0 }; candidate < 256 && remaining > 0; ++candidate) {
-				std::array<char, plan.rowSize> poison{};
-				std::array<bool, plan.tableSize> reachable{};
-				for (char& value: poison) {
-					value = static_cast<char>(255 - candidate);
-				}
-				for (uint64_t length{ plan.minLength }; length <= plan.maxLength; ++length) {
-					reachable[internal::slotFor(plan, internal::featureOf(plan, poison.data(), length))] = true;
-				}
-				for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
-					if (!used[x] && !reachable[x]) {
-						used[x] = true;
-						rows[x] = poison;
-						--remaining;
-					}
-				}
+		static constexpr uint64_t rowSource(uint64_t index) noexcept {
+			if constexpr (plan.compare == internal::compare_types::masked_chunk) {
+				return index / 16 < plan.windowCount ? internal::chunkOffset<internal::spanFor(plan)>(index / 16) + index % 16 : paddedLength;
+			} else {
+				return index;
 			}
-			if (remaining > 0) {
+		}
+
+		consteval void storeRow(uint64_t slot, const std::array<char, paddedLength>& source) noexcept {
+			for (uint64_t x{ 0 }; x < plan.rowSize; ++x) {
+				rows[slot][x] = rowSource(x) < paddedLength ? source[rowSource(x)] : char{};
+			}
+		}
+
+		consteval void poisonEmptyRows(const std::array<bool, plan.tableSize>& used) {
+			internal::poison_picker picker{};
+			for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
+				picker.used[x] = used[x];
+			}
+			if (!picker.impl(plan)) {
 				throw "perfect_hash_new: could not make every empty slot unreachable";
+			}
+			for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
+				if (!used[x]) {
+					std::array<char, paddedLength> poison{};
+					for (uint64_t y{ 0 }; y < plan.maxLength; ++y) {
+						poison[y] = internal::poison_picker::byteFor(picker.choices[x], y);
+					}
+					storeRow(x, poison);
+				}
 			}
 		}
 
@@ -182,7 +193,8 @@ namespace perfect_hash_new {
 			}
 			const uint64_t slot{ internal::slotFor(plan, internal::featureOf(plan, key.data(), key.size())) };
 			for (uint64_t x{ 0 }; x < plan.rowSize; ++x) {
-				if (rows[slot][x] != (x < key.size() ? key[x] : char{})) {
+				const uint64_t source{ rowSource(x) };
+				if (rows[slot][x] != (source < key.size() ? key[source] : char{})) {
 					return internal::noMatch;
 				}
 			}
@@ -211,7 +223,7 @@ namespace perfect_hash_new {
 		}
 
 		PERFECT_HASH_NEW_NO_SANITIZE PERFECT_HASH_NEW_INLINE uint64_t findMaskedChunks(const char* data, uint64_t length) const noexcept {
-			constexpr uint64_t span{ plan.windowCount * 16 };
+			constexpr uint64_t span{ internal::spanFor(plan) };
 			alignas(16) char buffer[span];
 			if (internal::crossesPage<span>(data)) [[unlikely]] {
 				std::memset(buffer, 0, span);
@@ -226,7 +238,7 @@ namespace perfect_hash_new {
 				word = internal::loadUnsigned<8>(internal::offsetPointer(data, plan.featureOffset)) & internal::loadUnsigned<8>(mask + plan.featureOffset);
 			}
 			const uint64_t slot{ slotOf(word, data, length) };
-			return finish(internal::allSet(internal::masked_chunks<0, plan.windowCount>::impl(data, mask, rows[slot].data())), slot, length);
+			return finish(internal::allSet(internal::masked_chunks<span, 0, plan.windowCount>::impl(data, mask, rows[slot].data())), slot, length);
 		}
 	};
 

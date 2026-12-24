@@ -21,8 +21,14 @@ namespace perfect_hash_new::internal {
 		word_and_back = 4,
 	};
 
+	enum class hash_types : uint8_t {
+		bit_window = 0,
+		multiply   = 1,
+	};
+
 	struct lookup_plan {
 		uint64_t multiplier{};
+		uint64_t bitShift{};
 		uint64_t tableSize{};
 		uint64_t minLength{};
 		uint64_t maxLength{};
@@ -34,6 +40,7 @@ namespace perfect_hash_new::internal {
 		uint64_t lengthShift{};
 		compare_types compare{};
 		feature_types feature{};
+		hash_types hash{};
 		bool checkLength{};
 		char fillByte{};
 	};
@@ -68,6 +75,9 @@ namespace perfect_hash_new::internal {
 	}
 
 	PERFECT_HASH_NEW_INLINE constexpr uint64_t slotFor(const lookup_plan& plan, uint64_t value) noexcept {
+		if (plan.hash == hash_types::bit_window) {
+			return (value >> plan.bitShift) & (plan.tableSize - 1);
+		}
 		return plan.tableSize == 1 ? 0 : (value * plan.multiplier) >> (64 - std::countr_zero(plan.tableSize));
 	}
 
@@ -97,6 +107,47 @@ namespace perfect_hash_new::internal {
 		}
 		return mixFeature(plan, first, back, length);
 	}
+
+	constexpr uint64_t spanFor(const lookup_plan& plan) noexcept {
+		return plan.maxLength < 16 ? 16 : plan.maxLength;
+	}
+
+	struct poison_picker {
+		static constexpr uint64_t maxCandidates{ 1024 };
+
+		std::array<uint16_t, maxTableBytes / 8> choices{};
+		std::array<bool, maxTableBytes / 8> used{};
+		std::array<char, 4096> row{};
+		uint64_t remaining{};
+
+		static constexpr char byteFor(uint64_t candidate, uint64_t index) noexcept {
+			return static_cast<char>(255 - candidate % 255 + (candidate / 255) * index);
+		}
+
+		consteval bool impl(const lookup_plan& plan) {
+			remaining = 0;
+			for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
+				remaining += used[x] ? 0 : 1;
+			}
+			for (uint64_t candidate{ 0 }; candidate < maxCandidates && remaining > 0; ++candidate) {
+				for (uint64_t x{ 0 }; x < plan.maxLength; ++x) {
+					row[x] = byteFor(candidate, x);
+				}
+				std::array<bool, maxTableBytes / 8> reachable{};
+				for (uint64_t length{ plan.minLength }; length <= plan.maxLength; ++length) {
+					reachable[slotFor(plan, featureOf(plan, row.data(), length))] = true;
+				}
+				for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
+					if (!used[x] && !reachable[x]) {
+						used[x]	   = true;
+						choices[x] = static_cast<uint16_t>(candidate);
+						--remaining;
+					}
+				}
+			}
+			return remaining == 0;
+		}
+	};
 
 	template<uint64_t keyCount, uint64_t paddedLength> struct key_rows {
 		std::array<std::array<char, paddedLength>, keyCount> rows{};
@@ -132,9 +183,8 @@ namespace perfect_hash_new::internal {
 
 		consteval bool isPerfect(const lookup_plan& plan) {
 			++stamp;
-			const int32_t shift{ 64 - std::countr_zero(plan.tableSize) };
 			for (uint64_t x{ 0 }; x < keyCount; ++x) {
-				const uint64_t slot{ plan.tableSize == 1 ? 0 : (values[x] * plan.multiplier) >> shift };
+				const uint64_t slot{ slotFor(plan, values[x]) };
 				if (stamps[slot] == stamp) {
 					return false;
 				}
@@ -167,7 +217,44 @@ namespace perfect_hash_new::internal {
 			return true;
 		}
 
+		consteval bool accepts(const lookup_plan& plan) {
+			if (!isPerfect(plan)) {
+				return false;
+			}
+			if (plan.checkLength) {
+				return true;
+			}
+			if (!lengthIsImplied(plan)) {
+				return false;
+			}
+			poison_picker picker{};
+			for (uint64_t x{ 0 }; x < keyCount; ++x) {
+				picker.used[slotFor(plan, values[x])] = true;
+			}
+			return picker.impl(plan);
+		}
+
 		consteval bool search(lookup_plan& plan) {
+			return plan.hash == hash_types::bit_window ? searchBitWindows(plan) : searchMultipliers(plan);
+		}
+
+		consteval bool searchBitWindows(lookup_plan& plan) {
+			if (!collectDistinct(plan)) {
+				return false;
+			}
+			for (uint64_t size{ std::bit_ceil(keyCount) }; size * plan.rowSize <= maxTableBytes && size <= keyCount * 64; size *= 2) {
+				plan.tableSize = size;
+				for (plan.bitShift = 0; plan.bitShift < 64; ++plan.bitShift) {
+					if (accepts(plan)) {
+						return true;
+					}
+				}
+			}
+			plan.bitShift = 0;
+			return false;
+		}
+
+		consteval bool searchMultipliers(lookup_plan& plan) {
 			if (!collectDistinct(plan)) {
 				return false;
 			}
@@ -176,7 +263,7 @@ namespace perfect_hash_new::internal {
 				uint64_t state{ size };
 				for (uint64_t seed{ 0 }; seed < seedsPerSize; ++seed) {
 					plan.multiplier = nextMultiplier(state);
-					if (isPerfect(plan) && (plan.checkLength || lengthIsImplied(plan))) {
+					if (accepts(plan)) {
 						return true;
 					}
 				}
@@ -213,7 +300,7 @@ namespace perfect_hash_new::internal {
 			}
 			if (plan.compare == compare_types::masked_chunk) {
 				plan.feature = feature_types::word;
-				for (uint64_t offset{ 0 }; offset + 8 <= plan.windowCount * 16 && offset < plan.maxLength; ++offset) {
+				for (uint64_t offset{ 0 }; offset + 8 <= spanFor(plan) && offset < plan.maxLength; ++offset) {
 					plan.featureOffset = offset;
 					if (searchLengthShifts(plan)) {
 						return true;
@@ -221,7 +308,10 @@ namespace perfect_hash_new::internal {
 				}
 			}
 			plan.featureOffset = 0;
-			plan.feature	   = feature_types::front_back;
+			if (plan.hash == hash_types::bit_window) {
+				return false;
+			}
+			plan.feature = feature_types::front_back;
 			if (searchLengthShifts(plan)) {
 				return true;
 			}
@@ -277,8 +367,11 @@ namespace perfect_hash_new::internal {
 			}
 			for (const bool checkLength: { false, true }) {
 				plan.checkLength = checkLength;
-				if (searchFeatures(plan)) {
-					return plan;
+				for (const hash_types hash: { hash_types::bit_window, hash_types::multiply }) {
+					plan.hash = hash;
+					if (searchFeatures(plan)) {
+						return plan;
+					}
 				}
 			}
 			throw "perfect_hash_new: no single-multiply perfect hash found for this key set";

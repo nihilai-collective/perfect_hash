@@ -74,14 +74,14 @@ namespace perfect_hash_new::internal {
 	template<uint64_t minLength, uint64_t maxLength> PERFECT_HASH_NEW_INLINE key_window selectKey(std::string_view key, const char* filler) noexcept {
 		const char* data{ key.data() };
 		uint64_t length{ key.size() };
-#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
+#if defined(__GNUC__) && defined(__x86_64__)
 		if constexpr (minLength == maxLength) {
 			__asm__("cmpq %[limit], %[length]\n\tcmovneq %[filler], %[data]" : [data] "+r"(data) : [length] "r"(length), [filler] "r"(filler), [limit] "e"(minLength) : "cc");
 			length = minLength;
 		} else {
-			__asm__("cmpq %[limit], %[delta]\n\tcmovaq %[filler], %[data]\n\tcmovaq %[shortest], %[length]"
+			__asm__("cmpq %[limit], %[delta]\n\tcmovaeq %[filler], %[data]\n\tcmovaeq %[shortest], %[length]"
 				: [data] "+r"(data), [length] "+r"(length)
-				: [delta] "r"(length - minLength), [filler] "r"(filler), [shortest] "r"(minLength), [limit] "e"(maxLength - minLength)
+				: [delta] "r"(length - minLength), [filler] "r"(filler), [shortest] "r"(minLength), [limit] "e"(maxLength - minLength + 1)
 				: "cc");
 		}
 #else
@@ -121,11 +121,24 @@ namespace perfect_hash_new::internal {
 		return loadUnsigned<8>(data) & wordMasks[length];
 	}
 
-	template<uint64_t index, uint64_t count> struct masked_chunks {
+	PERFECT_HASH_NEW_INLINE bool isZero(uint64_t value) noexcept {
+#if defined(__GNUC__)
+		__asm__("" : "+r"(value));
+#endif
+		return value == 0;
+	}
+
+	template<uint64_t span> consteval uint64_t chunkOffset(uint64_t index) noexcept {
+		return index * 16 < span - 16 ? index * 16 : span - 16;
+	}
+
+	template<uint64_t span, uint64_t index, uint64_t count> struct masked_chunks {
+		static constexpr uint64_t offset{ chunkOffset<span>(index) };
+
 		static PERFECT_HASH_NEW_INLINE chunk impl(const char* data, const char* mask, const char* row) noexcept {
-			const chunk current{ equalChunk(andChunk(loadChunk(offsetPointer(data, index * 16)), loadChunk(mask + index * 16)), loadChunk(row + index * 16)) };
+			const chunk current{ equalChunk(andChunk(loadChunk(offsetPointer(data, offset)), loadChunk(mask + offset)), loadChunk(row + index * 16)) };
 			if constexpr (index + 1 < count) {
-				return andChunk(current, masked_chunks<index + 1, count>::impl(data, mask, row));
+				return andChunk(current, masked_chunks<span, index + 1, count>::impl(data, mask, row));
 			} else {
 				return current;
 			}

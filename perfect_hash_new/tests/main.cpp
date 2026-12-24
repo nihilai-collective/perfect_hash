@@ -34,6 +34,7 @@ static constexpr auto headers	= makeList("Accept"sv, "Accept-Encoding"sv, "Autho
 	  "Content-Encoding"sv, "Content-Language"sv, "Content-Location"sv, "Proxy-Authenticate"sv, "Proxy-Authorization"sv);
 static constexpr auto longs		= makeList("java.util.concurrent.ConcurrentHashMap"sv, "java.util.concurrent.atomic.AtomicLong"sv, "org.springframework.context.ApplicationContext"sv,
 		"com.fasterxml.jackson.databind.ObjectMapper"sv, "java.util.concurrent.TimeUnit"sv, "java.nio.charset.StandardCharsets"sv);
+static constexpr auto spread	= makeList("abcdefghijklmnop"sv, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"sv);
 static constexpr auto single	= makeList("only"sv);
 
 struct guarded_page {
@@ -128,6 +129,7 @@ int32_t main() {
 	tester<headers>::impl("headers");
 	tester<longs>::impl("longs");
 	tester<single>::impl("single");
+	tester<spread>::impl("spread");
 	std::printf("%llu checks, %llu failures\n", static_cast<unsigned long long>(checks), static_cast<unsigned long long>(failures));
 	return failures == 0 ? 0 : 1;
 }
