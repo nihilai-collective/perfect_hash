@@ -116,7 +116,7 @@ jobs:
           for flag in avx512f avx512bw avx512cd avx512dq avx512vl; do
             [[ "$FLAGS" == *" $flag "* ]] || MISSING="$MISSING $flag"
           done
-          if [[ "$CPU" != *Xeon* || -n "$MISSING" ]]; then
+          if [[ "${CPU^^}" != *XEON* || -n "$MISSING" ]]; then
             echo "rejected=true" >> "$GITHUB_OUTPUT"
             echo "Landed on $CPU instead of an AVX-512 Xeon on attempt $ATTEMPT, aborting so this leg reruns on a different runner." >&2
             exit 1

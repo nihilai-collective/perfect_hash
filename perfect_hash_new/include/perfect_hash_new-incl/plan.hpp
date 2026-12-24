@@ -122,6 +122,29 @@ namespace perfect_hash_new::internal {
 		return plan.maxLength < 16 ? 16 : plan.maxLength;
 	}
 
+	constexpr uint64_t windowStart(const lookup_plan& plan, uint64_t index, uint64_t length) noexcept {
+		const uint64_t last{ length - plan.windowSize };
+		return last < index * plan.windowSize ? last : index * plan.windowSize;
+	}
+
+	constexpr char matchingByte(const lookup_plan& plan, const char* row, uint64_t rowLength, uint64_t length, uint64_t position) noexcept {
+		const uint64_t tail{ length - plan.windowSize };
+		if (position >= tail) {
+			return row[rowLength - plan.windowSize + position - tail];
+		}
+		return row[windowStart(plan, position / plan.windowSize, rowLength) + position % plan.windowSize];
+	}
+
+	template<uint64_t paddedLength> consteval uint64_t matchingFeature(const lookup_plan& plan, const char* row, uint64_t rowLength, uint64_t length) {
+		std::array<char, paddedLength> input{};
+		const uint64_t reach{ plan.featureOffset + plan.featureSize };
+		for (uint64_t x{ 0 }; x < reach; ++x) {
+			input[x]			  = matchingByte(plan, row, rowLength, length, x);
+			input[length - 1 - x] = matchingByte(plan, row, rowLength, length, length - 1 - x);
+		}
+		return featureOf(plan, input.data(), length);
+	}
+
 	struct poison_picker {
 		static constexpr uint64_t maxCandidates{ 32 };
 
@@ -149,7 +172,7 @@ namespace perfect_hash_new::internal {
 				}
 				std::array<bool, maxTableBytes / 8> reachable{};
 				for (uint64_t length{ masked ? plan.maxLength : plan.minLength }; length <= plan.maxLength; ++length) {
-					reachable[slotFor(plan, featureOf(plan, row.data(), length))] = true;
+					reachable[slotFor(plan, masked ? featureOf(plan, row.data(), length) : matchingFeature<4096>(plan, row.data(), plan.maxLength, length))] = true;
 				}
 				for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
 					if (!used[x] && !reachable[x]) {
@@ -229,7 +252,12 @@ namespace perfect_hash_new::internal {
 			uint64_t count{};
 			for (uint64_t x{ 0 }; x < keyCount; ++x) {
 				for (uint64_t length{ shortestProbe(plan) }; length <= plan.maxLength; ++length) {
-					if (length != keys.lengths[x] && (plan.compare == compare_types::windows || rowSurvivesMask(x, length))) {
+					if (length == keys.lengths[x]) {
+						continue;
+					}
+					if (plan.compare == compare_types::windows) {
+						probes[count++] = matchingFeature<paddedLength>(plan, keys.rows[x].data(), keys.lengths[x], length);
+					} else if (rowSurvivesMask(x, length)) {
 						probes[count++] = featureOf(plan, keys.rows[x].data(), length);
 					}
 				}
@@ -337,6 +365,17 @@ namespace perfect_hash_new::internal {
 			return true;
 		}
 
+		consteval bool searchPointerFree(lookup_plan& plan) {
+			if (plan.shortKeysDiffer) {
+				plan.feature = feature_types::front;
+				if (searchLengthShifts(plan)) {
+					return true;
+				}
+			}
+			plan.feature = feature_types::word;
+			return searchLengthShifts(plan);
+		}
+
 		consteval bool searchFeatures(lookup_plan& plan) {
 			plan.featureSize	 = std::bit_floor(plan.minLength < 8 ? plan.minLength : 8);
 			plan.featureOffset	 = 0;
@@ -352,6 +391,9 @@ namespace perfect_hash_new::internal {
 				if (searchLengthShifts(plan)) {
 					return true;
 				}
+			}
+			if (plan.compare == compare_types::masked_chunk && plan.windowCount == 1 && searchPointerFree(plan)) {
+				return true;
 			}
 			for (uint64_t offset{ 0 }; offset + plan.featureSize <= plan.minLength; ++offset) {
 				plan.featureOffset = offset;
@@ -419,7 +461,7 @@ namespace perfect_hash_new::internal {
 			plan.windowCount = (plan.maxLength + plan.windowSize - 1) / plan.windowSize;
 			if (plan.windowCount <= (plan.windowSize == 16 ? maxWindowsVector : maxWindowsScalar)) {
 				plan.compare = compare_types::windows;
-				plan.rowSize = std::bit_ceil(plan.maxLength < 8 ? 8 : plan.maxLength);
+				plan.rowSize = std::bit_ceil(plan.windowCount * plan.windowSize < 8 ? 8 : plan.windowCount * plan.windowSize);
 			} else if (plan.maxLength <= 8) {
 				plan.compare = compare_types::masked_word;
 				plan.rowSize = 8;

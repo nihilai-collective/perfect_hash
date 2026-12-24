@@ -98,7 +98,7 @@ namespace perfect_hash_new {
 				}
 				used[slot]	 = true;
 				values[slot] = valuesNew[x];
-				rows[slot] = makeRow(padded);
+				rows[slot] = makeRow(padded, keysNew[x].size());
 				if constexpr (plan.checkLength) {
 					lengths[slot] = static_cast<uint16_t>(keysNew[x].size());
 				}
@@ -179,18 +179,20 @@ namespace perfect_hash_new {
 		}
 
 	  protected:
-		static constexpr uint64_t rowSource(uint64_t index) noexcept {
+		static constexpr uint64_t rowSource(uint64_t index, uint64_t length) noexcept {
 			if constexpr (plan.compare == internal::compare_types::masked_chunk) {
 				return index / 16 < plan.windowCount ? internal::chunkOffset<internal::spanFor(plan)>(index / 16) + index % 16 : paddedLength;
+			} else if constexpr (plan.compare == internal::compare_types::windows) {
+				return index / plan.windowSize < plan.windowCount ? internal::windowStart(plan, index / plan.windowSize, length) + index % plan.windowSize : paddedLength;
 			} else {
 				return index;
 			}
 		}
 
-		static consteval std::array<char, plan.rowSize> makeRow(const std::array<char, paddedLength>& source) noexcept {
+		static consteval std::array<char, plan.rowSize> makeRow(const std::array<char, paddedLength>& source, uint64_t length) noexcept {
 			std::array<char, plan.rowSize> row{};
 			for (uint64_t x{ 0 }; x < plan.rowSize; ++x) {
-				row[x] = rowSource(x) < paddedLength ? source[rowSource(x)] : char{};
+				row[x] = rowSource(x, length) < paddedLength ? source[rowSource(x, length)] : char{};
 			}
 			return row;
 		}
@@ -209,7 +211,7 @@ namespace perfect_hash_new {
 				for (uint64_t y{ 0 }; y < plan.maxLength; ++y) {
 					poison[y] = internal::poison_picker::byteFor(x, y);
 				}
-				poisonRows[x] = makeRow(poison);
+				poisonRows[x] = makeRow(poison, plan.maxLength);
 			}
 			for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
 				if (!used[x]) {
@@ -224,7 +226,7 @@ namespace perfect_hash_new {
 			}
 			const uint64_t slot{ internal::slotFor(plan, internal::featureOf(plan, key.data(), key.size())) };
 			for (uint64_t x{ 0 }; x < plan.rowSize; ++x) {
-				const uint64_t source{ rowSource(x) };
+				const uint64_t source{ rowSource(x, key.size()) };
 				if (rows[slot][x] != (source < key.size() ? key[source] : char{})) {
 					return internal::noMatch;
 				}

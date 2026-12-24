@@ -171,11 +171,15 @@ namespace perfect_hash_new::internal {
 		return { loadUnsigned<8>(data) & wordMasks[length], loadUnsigned<frontSize>(data) };
 	}
 
-	PERFECT_HASH_NEW_INLINE bool isZero(uint64_t value) noexcept {
+	PERFECT_HASH_NEW_INLINE uint64_t keepScalar(uint64_t value) noexcept {
 #if defined(__GNUC__)
 		__asm__("" : "+r"(value));
 #endif
-		return value == 0;
+		return value;
+	}
+
+	PERFECT_HASH_NEW_INLINE bool isZero(uint64_t value) noexcept {
+		return keepScalar(value) == 0;
 	}
 
 	template<uint64_t span> consteval uint64_t chunkOffset(uint64_t index) noexcept {
@@ -211,7 +215,7 @@ namespace perfect_hash_new::internal {
 	template<lookup_plan plan, uint64_t index> struct chunk_windows {
 		static PERFECT_HASH_NEW_INLINE chunk impl(const char* data, const char* row, uint64_t length) noexcept {
 			const uint64_t offset{ window_offset<plan, index>::impl(length) };
-			const chunk current{ equalChunk(loadChunk(data + offset), loadChunk(row + offset)) };
+			const chunk current{ equalChunk(loadChunk(data + offset), loadChunk(row + index * plan.windowSize)) };
 			if constexpr (index + 1 < plan.windowCount) {
 				return andChunk(current, chunk_windows<plan, index + 1>::impl(data, row, length));
 			} else {
@@ -223,7 +227,7 @@ namespace perfect_hash_new::internal {
 	template<lookup_plan plan, uint64_t index> struct scalar_windows {
 		static PERFECT_HASH_NEW_INLINE uint64_t impl(const char* data, const char* row, uint64_t length) noexcept {
 			const uint64_t offset{ window_offset<plan, index>::impl(length) };
-			const uint64_t current{ loadUnsigned<plan.windowSize>(data + offset) ^ loadUnsigned<plan.windowSize>(row + offset) };
+			const uint64_t current{ keepScalar(loadUnsigned<plan.windowSize>(data + offset)) ^ loadUnsigned<plan.windowSize>(row + index * plan.windowSize) };
 			if constexpr (index + 1 < plan.windowCount) {
 				return current | scalar_windows<plan, index + 1>::impl(data, row, length);
 			} else {

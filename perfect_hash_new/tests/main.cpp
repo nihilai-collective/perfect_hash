@@ -41,6 +41,8 @@ static constexpr auto longs		= makeList("java.util.concurrent.ConcurrentHashMap"
 static constexpr auto zeros		= makeList("\0\0\0"sv, "abc"sv, "ab"sv, "q"sv, "hello"sv);
 static constexpr auto mediums	= makeList("a"sv, "abcdefghijk"sv, "abcdefghijX"sv, "zq"sv, "\0\0"sv, "abcdefghijklmno"sv);
 static constexpr auto spread	= makeList("abcdefghijklmnop"sv, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"sv);
+static constexpr auto types		= makeList("text/html"sv, "text/plain"sv, "text/css"sv, "application/json"sv, "application/xml"sv, "application/pdf"sv, "application/zip"sv, "image/png"sv, "image/jpeg"sv,
+		"image/gif"sv, "image/webp"sv, "audio/mpeg"sv, "video/mp4"sv, "font/woff2"sv, "font/woff"sv);
 static constexpr auto single	= makeList("only"sv);
 
 struct guarded_page {
@@ -95,6 +97,11 @@ template<const auto& list> struct tester {
 				check(key.substr(0, length));
 				check(key.substr(length));
 			}
+			for (uint64_t head{ 1 }; head <= key.size(); ++head) {
+				for (uint64_t tail{ 1 }; tail <= key.size(); ++tail) {
+					check(key.substr(0, head) + key.substr(key.size() - tail));
+				}
+			}
 			for (const char suffix: { '\0', 'a', '\xFF' }) {
 				std::string grown{ key };
 				for (uint64_t x{ 0 }; x < 70; ++x) {
@@ -138,6 +145,7 @@ int32_t main() {
 	tester<eights>::impl("eights");
 	tester<headers>::impl("headers");
 	tester<longs>::impl("longs");
+	tester<types>::impl("types");
 	tester<single>::impl("single");
 	tester<spread>::impl("spread");
 	tester<zeros>::impl("zeros");
