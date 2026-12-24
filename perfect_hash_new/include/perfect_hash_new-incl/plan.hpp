@@ -46,6 +46,7 @@ namespace perfect_hash_new::internal {
 	};
 
 	inline constexpr uint64_t maxTableBytes{ 32768 };
+	inline constexpr uint64_t maxWindowSlots{ 1024 };
 	inline constexpr uint64_t seedsPerSize{ 384 };
 	inline constexpr uint64_t maxWindowsScalar{ 2 };
 	inline constexpr uint64_t maxWindowsVector{ 4 };
@@ -242,7 +243,7 @@ namespace perfect_hash_new::internal {
 			if (!collectDistinct(plan)) {
 				return false;
 			}
-			for (uint64_t size{ std::bit_ceil(keyCount) }; size * plan.rowSize <= maxTableBytes && size <= keyCount * 64; size *= 2) {
+			for (uint64_t size{ std::bit_ceil(keyCount) }; size * plan.rowSize <= maxTableBytes && size <= maxWindowSlots; size *= 2) {
 				plan.tableSize = size;
 				for (plan.bitShift = 0; plan.bitShift < 64; ++plan.bitShift) {
 					if (accepts(plan)) {
@@ -272,7 +273,7 @@ namespace perfect_hash_new::internal {
 		}
 
 		consteval bool searchLengthShifts(lookup_plan& plan) {
-			for (const uint64_t shift: { 0ull, 24ull, 48ull }) {
+			for (const uint64_t shift: { 0ull, 1ull, 2ull, 3ull, 24ull, 48ull }) {
 				plan.lengthShift = shift;
 				if (search(plan)) {
 					return true;
