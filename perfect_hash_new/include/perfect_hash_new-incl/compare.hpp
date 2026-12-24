@@ -42,10 +42,6 @@ namespace perfect_hash_new::internal {
 	PERFECT_HASH_NEW_INLINE bool allSet(chunk value) noexcept {
 		return _mm_movemask_epi8(value) == 0xFFFF;
 	}
-
-	PERFECT_HASH_NEW_INLINE uint64_t firstWord(chunk value) noexcept {
-		return static_cast<uint64_t>(_mm_cvtsi128_si64(value));
-	}
 #else
 	struct chunk {
 		uint64_t low;
@@ -68,11 +64,33 @@ namespace perfect_hash_new::internal {
 	PERFECT_HASH_NEW_INLINE bool allSet(chunk value) noexcept {
 		return (value.low & value.high) == ~0ull;
 	}
-
-	PERFECT_HASH_NEW_INLINE uint64_t firstWord(chunk value) noexcept {
-		return value.low;
-	}
 #endif
+
+	struct key_window {
+		const char* data;
+		uint64_t length;
+	};
+
+	template<uint64_t minLength, uint64_t maxLength> PERFECT_HASH_NEW_INLINE key_window selectKey(std::string_view key, const char* filler) noexcept {
+		const char* data{ key.data() };
+		uint64_t length{ key.size() };
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
+		if constexpr (minLength == maxLength) {
+			__asm__("cmpq %[limit], %[length]\n\tcmovneq %[filler], %[data]" : [data] "+r"(data) : [length] "r"(length), [filler] "r"(filler), [limit] "e"(minLength) : "cc");
+			length = minLength;
+		} else {
+			__asm__("cmpq %[limit], %[delta]\n\tcmovaq %[filler], %[data]\n\tcmovaq %[shortest], %[length]"
+				: [data] "+r"(data), [length] "+r"(length)
+				: [delta] "r"(length - minLength), [filler] "r"(filler), [shortest] "r"(minLength), [limit] "e"(maxLength - minLength)
+				: "cc");
+		}
+#else
+		const bool inRange{ length - minLength <= maxLength - minLength };
+		data   = inRange ? data : filler;
+		length = inRange ? length : minLength;
+#endif
+		return { data, length };
+	}
 
 	inline constexpr uint64_t wordMasks[9]{ 0x0ull, 0xFFull, 0xFFFFull, 0xFFFFFFull, 0xFFFFFFFFull, 0xFFFFFFFFFFull, 0xFFFFFFFFFFFFull, 0xFFFFFFFFFFFFFFull, ~0ull };
 

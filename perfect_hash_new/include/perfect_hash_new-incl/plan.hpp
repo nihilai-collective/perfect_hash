@@ -77,7 +77,9 @@ namespace perfect_hash_new::internal {
 		switch (plan.feature) {
 			case feature_types::word:
 			case feature_types::word_and_back: {
-				first = loadBytes(data, length < 8 ? length : 8);
+				if (length > plan.featureOffset) {
+					first = loadBytes(data + plan.featureOffset, length - plan.featureOffset < 8 ? length - plan.featureOffset : 8);
+				}
 				break;
 			}
 			case feature_types::front:
@@ -209,20 +211,22 @@ namespace perfect_hash_new::internal {
 					}
 				}
 			}
-			plan.featureOffset = 0;
-			plan.feature	   = feature_types::front_back;
-			if (searchLengthShifts(plan)) {
-				return true;
-			}
 			if (plan.compare == compare_types::masked_chunk) {
-				for (const feature_types feature: { feature_types::word, feature_types::word_and_back }) {
-					plan.feature = feature;
+				plan.feature = feature_types::word;
+				for (uint64_t offset{ 0 }; offset + 8 <= plan.windowCount * 16 && offset < plan.maxLength; ++offset) {
+					plan.featureOffset = offset;
 					if (searchLengthShifts(plan)) {
 						return true;
 					}
 				}
 			}
-			return false;
+			plan.featureOffset = 0;
+			plan.feature	   = feature_types::front_back;
+			if (searchLengthShifts(plan)) {
+				return true;
+			}
+			plan.feature = feature_types::word_and_back;
+			return plan.compare == compare_types::masked_chunk && searchLengthShifts(plan);
 		}
 
 		consteval char findFillByte(uint64_t minLength) const {

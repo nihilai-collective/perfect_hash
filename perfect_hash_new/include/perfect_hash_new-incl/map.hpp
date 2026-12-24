@@ -133,9 +133,7 @@ namespace perfect_hash_new {
 			if consteval {
 				return findSlotConsteval(key);
 			} else {
-				const bool inRange{ key.size() - plan.minLength <= plan.maxLength - plan.minLength };
-				const char* data{ inRange ? key.data() : filler.data() };
-				const uint64_t length{ inRange ? key.size() : plan.minLength };
+				const auto [data, length] = internal::selectKey<plan.minLength, plan.maxLength>(key, filler.data());
 				if constexpr (plan.compare == internal::compare_types::masked_word) {
 					const uint64_t word{ internal::loadMaskedWord(data, length) };
 					const uint64_t slot{ slotOf(word, data, length) };
@@ -225,7 +223,7 @@ namespace perfect_hash_new {
 			const char* mask{ internal::slidingMask<span>.bytes + span - length };
 			uint64_t word{};
 			if constexpr (plan.feature == internal::feature_types::word || plan.feature == internal::feature_types::word_and_back) {
-				word = internal::firstWord(internal::andChunk(internal::loadChunk(data), internal::loadChunk(mask)));
+				word = internal::loadUnsigned<8>(internal::offsetPointer(data, plan.featureOffset)) & internal::loadUnsigned<8>(mask + plan.featureOffset);
 			}
 			const uint64_t slot{ slotOf(word, data, length) };
 			return finish(internal::allSet(internal::masked_chunks<0, plan.windowCount>::impl(data, mask, rows[slot].data())), slot, length);
@@ -235,8 +233,9 @@ namespace perfect_hash_new {
 	template<typename value_type_new, uint64_t keyCount> struct single_byte_map {
 		using value_type = value_type_new;
 
-		alignas(64) std::array<value_type, 512> values{};
+		alignas(64) std::array<value_type, 256> values{};
 		value_type unused{};
+		char filler{};
 
 		template<typename source_type>
 		consteval single_byte_map(const std::array<std::string_view, keyCount>& keysNew, const std::array<source_type, keyCount>& valuesNew)
@@ -246,6 +245,12 @@ namespace perfect_hash_new {
 			}
 			for (uint64_t x{ 0 }; x < keyCount; ++x) {
 				values[static_cast<uint8_t>(keysNew[x][0])] = valuesNew[x];
+			}
+			while (values[static_cast<uint8_t>(filler)] != unused) {
+				if (static_cast<uint8_t>(filler) == 255) {
+					throw "perfect_hash_new: all 256 single-byte keys are in use";
+				}
+				++filler;
 			}
 		}
 
@@ -266,10 +271,13 @@ namespace perfect_hash_new {
 		}
 
 		PERFECT_HASH_NEW_INLINE constexpr std::optional<value_type> lookup(std::string_view key) const noexcept {
-			constexpr const char* empty{ "" };
-			const char* data{ key.size() == 0 ? empty : key.data() };
-			const uint64_t index{ static_cast<uint8_t>(*data) | (static_cast<uint64_t>(key.size() != 1) << 8) };
-			const value_type value{ values[index] };
+			const char* data{};
+			if consteval {
+				data = key.size() == 1 ? key.data() : &filler;
+			} else {
+				data = internal::selectKey<1, 1>(key, &filler).data;
+			}
+			const value_type value{ values[static_cast<uint8_t>(*data)] };
 			if (value == unused) {
 				return std::nullopt;
 			}
