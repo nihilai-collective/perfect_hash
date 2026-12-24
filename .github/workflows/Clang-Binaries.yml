@@ -1,0 +1,60 @@
+name: Clang Binaries
+
+on:
+  push:
+    branches:
+      - perfect_hash_pr_ci
+    paths:
+      - .github/workflows/Clang-Binaries.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - uses: actions/checkout@v6
+        with:
+          ref: 682a19a238b1a990fccca6c5f5232c0ca4b3a3ce
+          path: Baseline
+
+      - name: Harden apt (Linux)
+        run: |
+          echo 'Acquire::Retries "5"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20";' | sudo tee /etc/apt/apt.conf.d/99ci-net
+          [ -f /etc/apt/apt-mirrors.txt ] && echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
+          sudo sed -i 's|http://azure.archive.ubuntu.com|http://archive.ubuntu.com|g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+          sudo apt-get update
+
+      - name: Setup Clang (Linux)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          CODENAME=$(lsb_release -cs)
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo "deb http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME} main" | sudo tee /etc/apt/sources.list.d/llvm-snapshot.list
+          sudo apt-get update
+          DEV_VERSION=$(grep -h '^Package: clang-[0-9]*$' /var/lib/apt/lists/apt.llvm.org_*_Packages | grep -oP 'clang-\K[0-9]+' | sort -nu | tail -1)
+          [ -n "$DEV_VERSION" ] || { echo "no clang in llvm apt lists"; exit 1; }
+          sudo apt-get install -y clang-$DEV_VERSION lld-$DEV_VERSION
+          test -x /usr/bin/clang++-$DEV_VERSION
+          echo "CXX_BIN=/usr/bin/clang++-$DEV_VERSION" >> $GITHUB_ENV
+          echo "C_BIN=/usr/bin/clang-$DEV_VERSION" >> $GITHUB_ENV
+
+      - name: Build
+        run: |
+          mkdir -p binaries
+          for source in Baseline .; do
+            build="$source/Build-x86-64"
+            cmake -S "$source" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$C_BIN -DCMAKE_CXX_COMPILER=$CXX_BIN -DCMAKE_CXX_FLAGS="-march=x86-64" -DPH_BUILD_TESTS=OFF -DPH_BUILD_EXAMPLES=OFF
+            cmake --build "$build" --target bench_protocol -j "$(nproc)"
+          done
+          cp Baseline/Build-x86-64/benchmarks/bench_protocol binaries/main
+          cp Build-x86-64/benchmarks/bench_protocol binaries/pr
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clang-binaries
+          path: binaries
