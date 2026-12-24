@@ -127,6 +127,17 @@ namespace perfect_hash_new::internal {
 #endif
 	}
 
+	PERFECT_HASH_NEW_INLINE constexpr uint64_t byteAndLength(uint64_t byte, uint64_t length) noexcept {
+#if defined(__GNUC__) && defined(__x86_64__)
+		if !consteval {
+			uint64_t scaled;
+			__asm__("leaq -8(,%[length],8), %[scaled]\n\tleaq (,%[scaled],8), %[scaled]" : [scaled] "=r"(scaled) : [length] "r"(length));
+			return byte + scaled * 4;
+		}
+#endif
+		return byte + ((length - 1) << 8);
+	}
+
 	template<uint64_t span> PERFECT_HASH_NEW_INLINE bool crossesPage(const char* data) noexcept {
 		return (reinterpret_cast<uintptr_t>(data) & 4095) > 4096 - span;
 	}

@@ -38,6 +38,17 @@ namespace perfect_hash_new {
 				return std::bit_ceil(result);
 			}
 
+			static consteval uint64_t findByte(bool highest) noexcept {
+				uint64_t result{ highest ? 0ull : 255ull };
+				for (const std::string_view key: keys) {
+					const uint64_t value{ key.size() == 0 ? 0ull : static_cast<uint8_t>(key[0]) };
+					result = (value > result) == highest ? value : result;
+				}
+				return result;
+			}
+
+			static constexpr uint64_t lowestByte{ findByte(false) };
+			static constexpr uint64_t byteSpan{ findByte(true) - lowestByte + 1 };
 			static constexpr uint64_t paddedLength{ findPaddedLength() };
 			static constexpr lookup_plan plan{ planner<keyCount, paddedLength>{ keys }.impl() };
 		};
@@ -242,6 +253,46 @@ namespace perfect_hash_new {
 		}
 	};
 
+	template<typename value_type_new, uint64_t keyCount, uint64_t lowestByte> struct byte_range_map {
+		using value_type = value_type_new;
+
+		std::array<value_type, keyCount> values{};
+
+		template<typename source_type>
+		consteval byte_range_map(const std::array<std::string_view, keyCount>& keysNew, const std::array<source_type, keyCount>& valuesNew) {
+			for (uint64_t x{ 0 }; x < keyCount; ++x) {
+				values[static_cast<uint8_t>(keysNew[x][0]) - lowestByte] = valuesNew[x];
+			}
+		}
+
+		static constexpr uint64_t size() noexcept {
+			return keyCount;
+		}
+
+		static constexpr std::string_view algorithm_name() noexcept {
+			return "byte range";
+		}
+
+		static std::string algorithm_description() {
+			return "byte range: one compare covers the byte and the length; lowest = " + std::to_string(lowestByte);
+		}
+
+		constexpr bool contains(std::string_view key) const noexcept {
+			return lookup(key).has_value();
+		}
+
+		PERFECT_HASH_NEW_INLINE constexpr std::optional<value_type> lookup(std::string_view key) const noexcept {
+			if (key.size() == 0) [[unlikely]] {
+				return std::nullopt;
+			}
+			const uint64_t index{ internal::byteAndLength(static_cast<uint8_t>(key.data()[0]), key.size()) - lowestByte };
+			if (index >= keyCount) {
+				return std::nullopt;
+			}
+			return values[index];
+		}
+	};
+
 	template<typename value_type_new, uint64_t keyCount> struct single_byte_map {
 		using value_type = value_type_new;
 
@@ -297,7 +348,9 @@ namespace perfect_hash_new {
 		using traits	 = internal::key_traits<keys>;
 		using value_type = std::remove_cvref_t<decltype(values[0])>;
 		static_assert(keys.size() == values.size(), "keys and values must have the same length");
-		if constexpr (traits::plan.maxLength == 1) {
+		if constexpr (traits::plan.maxLength == 1 && traits::byteSpan == traits::keyCount) {
+			return byte_range_map<value_type, traits::keyCount, traits::lowestByte>{ keys, values };
+		} else if constexpr (traits::plan.maxLength == 1) {
 			return single_byte_map<value_type, traits::keyCount>{ keys, values };
 		} else {
 			return map<value_type, traits::keyCount, traits::plan>{ keys, values };

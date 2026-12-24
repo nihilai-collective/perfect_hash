@@ -26,6 +26,8 @@ using namespace std::string_view_literals;
 
 static constexpr auto protocols = makeList("http"sv, "https"sv, "ftp"sv, "ws"sv, "wss"sv, "file"sv);
 static constexpr auto letters	= makeList("a"sv, "b"sv, "c"sv, "z"sv, "\0"sv);
+static constexpr auto ranged	= makeList("b"sv, "a"sv, "d"sv, "c"sv);
+static constexpr auto topBytes	= makeList("\xFE"sv, "\xFF"sv);
 static constexpr auto shorts	= makeList("a"sv, "ab"sv, "abc"sv, "abcd"sv, "abcde"sv, "abcdefgh"sv);
 static constexpr auto nuls		= makeList("a"sv, "a\0"sv, "a\0\0"sv, "\0"sv, "\0\0"sv, "b\0c"sv);
 static constexpr auto tight		= makeList("ab"sv, "abc"sv, "abcd"sv, "zz"sv);
@@ -122,6 +124,8 @@ template<const auto& list> struct tester {
 int32_t main() {
 	tester<protocols>::impl("protocols");
 	tester<letters>::impl("letters");
+	tester<ranged>::impl("ranged");
+	tester<topBytes>::impl("topBytes");
 	tester<shorts>::impl("shorts");
 	tester<nuls>::impl("nuls");
 	tester<tight>::impl("tight");
