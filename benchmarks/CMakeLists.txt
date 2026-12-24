@@ -73,6 +73,7 @@ target_include_directories(bench_protocol PRIVATE
 
 target_link_libraries(bench_protocol PRIVATE
     ConstexprCore::perfect_hash
+    perfect_hash_new
     counters::counters
     unordered_dense::unordered_dense
     pthash_headers

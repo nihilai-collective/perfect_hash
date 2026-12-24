@@ -107,6 +107,8 @@ if(PH_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
+add_subdirectory(perfect_hash_new)
+
 # Benchmarks
 option(PH_BUILD_BENCHMARKS "Build benchmarks" ${PROJECT_IS_TOP_LEVEL})
 if(PH_BUILD_BENCHMARKS)

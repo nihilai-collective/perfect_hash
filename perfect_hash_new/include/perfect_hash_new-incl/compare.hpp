@@ -1,0 +1,154 @@
+#pragma once
+
+#include <perfect_hash_new-incl/plan.hpp>
+
+namespace perfect_hash_new::internal {
+
+	template<uint64_t size> struct uint_of;
+	template<> struct uint_of<1> {
+		using type = uint8_t;
+	};
+	template<> struct uint_of<2> {
+		using type = uint16_t;
+	};
+	template<> struct uint_of<4> {
+		using type = uint32_t;
+	};
+	template<> struct uint_of<8> {
+		using type = uint64_t;
+	};
+
+	template<uint64_t size> PERFECT_HASH_NEW_INLINE uint64_t loadUnsigned(const char* data) noexcept {
+		typename uint_of<size>::type value;
+		std::memcpy(&value, data, size);
+		return value;
+	}
+
+#if PERFECT_HASH_NEW_SSE2
+	using chunk = __m128i;
+
+	PERFECT_HASH_NEW_INLINE chunk loadChunk(const char* data) noexcept {
+		return _mm_loadu_si128(reinterpret_cast<const __m128i*>(data));
+	}
+
+	PERFECT_HASH_NEW_INLINE chunk andChunk(chunk lhs, chunk rhs) noexcept {
+		return _mm_and_si128(lhs, rhs);
+	}
+
+	PERFECT_HASH_NEW_INLINE chunk equalChunk(chunk lhs, chunk rhs) noexcept {
+		return _mm_cmpeq_epi8(lhs, rhs);
+	}
+
+	PERFECT_HASH_NEW_INLINE bool allSet(chunk value) noexcept {
+		return _mm_movemask_epi8(value) == 0xFFFF;
+	}
+
+	PERFECT_HASH_NEW_INLINE uint64_t firstWord(chunk value) noexcept {
+		return static_cast<uint64_t>(_mm_cvtsi128_si64(value));
+	}
+#else
+	struct chunk {
+		uint64_t low;
+		uint64_t high;
+	};
+
+	PERFECT_HASH_NEW_INLINE chunk loadChunk(const char* data) noexcept {
+		return { loadUnsigned<8>(data), loadUnsigned<8>(data + 8) };
+	}
+
+	PERFECT_HASH_NEW_INLINE chunk andChunk(chunk lhs, chunk rhs) noexcept {
+		return { lhs.low & rhs.low, lhs.high & rhs.high };
+	}
+
+	PERFECT_HASH_NEW_INLINE chunk equalChunk(chunk lhs, chunk rhs) noexcept {
+		const uint64_t same{ 0ull - static_cast<uint64_t>(((lhs.low ^ rhs.low) | (lhs.high ^ rhs.high)) == 0) };
+		return { same, same };
+	}
+
+	PERFECT_HASH_NEW_INLINE bool allSet(chunk value) noexcept {
+		return (value.low & value.high) == ~0ull;
+	}
+
+	PERFECT_HASH_NEW_INLINE uint64_t firstWord(chunk value) noexcept {
+		return value.low;
+	}
+#endif
+
+	inline constexpr uint64_t wordMasks[9]{ 0x0ull, 0xFFull, 0xFFFFull, 0xFFFFFFull, 0xFFFFFFFFull, 0xFFFFFFFFFFull, 0xFFFFFFFFFFFFull, 0xFFFFFFFFFFFFFFull, ~0ull };
+
+	template<uint64_t span> struct sliding_mask {
+		alignas(64) char bytes[span * 2]{};
+
+		consteval sliding_mask() noexcept {
+			for (uint64_t x{ 0 }; x < span; ++x) {
+				bytes[x] = static_cast<char>(0xFF);
+			}
+		}
+	};
+
+	template<uint64_t span> inline constexpr sliding_mask<span> slidingMask{};
+
+	template<uint64_t span> PERFECT_HASH_NEW_INLINE bool crossesPage(const char* data) noexcept {
+		return (reinterpret_cast<uintptr_t>(data) & 4095) > 4096 - span;
+	}
+
+	PERFECT_HASH_NEW_INLINE const char* offsetPointer(const char* data, uint64_t offset) noexcept {
+		return reinterpret_cast<const char*>(reinterpret_cast<uintptr_t>(data) + offset);
+	}
+
+	PERFECT_HASH_NEW_NO_SANITIZE PERFECT_HASH_NEW_INLINE uint64_t loadMaskedWord(const char* data, uint64_t length) noexcept {
+		if (crossesPage<8>(data)) [[unlikely]] {
+			return loadUnsigned<8>(offsetPointer(data, length - 8)) >> (64 - 8 * length);
+		}
+		return loadUnsigned<8>(data) & wordMasks[length];
+	}
+
+	template<uint64_t index, uint64_t count> struct masked_chunks {
+		static PERFECT_HASH_NEW_INLINE chunk impl(const char* data, const char* mask, const char* row) noexcept {
+			const chunk current{ equalChunk(andChunk(loadChunk(offsetPointer(data, index * 16)), loadChunk(mask + index * 16)), loadChunk(row + index * 16)) };
+			if constexpr (index + 1 < count) {
+				return andChunk(current, masked_chunks<index + 1, count>::impl(data, mask, row));
+			} else {
+				return current;
+			}
+		}
+	};
+
+	template<lookup_plan plan, uint64_t index> struct window_offset {
+		static PERFECT_HASH_NEW_INLINE uint64_t impl(uint64_t length) noexcept {
+			if constexpr ((index + 1) * plan.windowSize <= plan.minLength) {
+				return index * plan.windowSize;
+			} else if constexpr (index + 1 == plan.windowCount) {
+				return length - plan.windowSize;
+			} else {
+				const uint64_t last{ length - plan.windowSize };
+				return last < index * plan.windowSize ? last : index * plan.windowSize;
+			}
+		}
+	};
+
+	template<lookup_plan plan, uint64_t index> struct chunk_windows {
+		static PERFECT_HASH_NEW_INLINE chunk impl(const char* data, const char* row, uint64_t length) noexcept {
+			const uint64_t offset{ window_offset<plan, index>::impl(length) };
+			const chunk current{ equalChunk(loadChunk(data + offset), loadChunk(row + offset)) };
+			if constexpr (index + 1 < plan.windowCount) {
+				return andChunk(current, chunk_windows<plan, index + 1>::impl(data, row, length));
+			} else {
+				return current;
+			}
+		}
+	};
+
+	template<lookup_plan plan, uint64_t index> struct scalar_windows {
+		static PERFECT_HASH_NEW_INLINE uint64_t impl(const char* data, const char* row, uint64_t length) noexcept {
+			const uint64_t offset{ window_offset<plan, index>::impl(length) };
+			const uint64_t current{ loadUnsigned<plan.windowSize>(data + offset) ^ loadUnsigned<plan.windowSize>(row + offset) };
+			if constexpr (index + 1 < plan.windowCount) {
+				return current | scalar_windows<plan, index + 1>::impl(data, row, length);
+			} else {
+				return current;
+			}
+		}
+	};
+
+}

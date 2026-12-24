@@ -36,7 +36,7 @@
 // ============================================================================
 // Filter support: --filter hits,make_perfect_map,protocol
 //   Workloads: hits, misses, mixed
-//   Methods:   make_perfect_map, naive, unordered_map, ankerl, absl, frozen, kronuz, gperf, pthash
+//   Methods:   make_perfect_map, perfect_hash_new, naive, unordered_map, ankerl, absl, frozen, kronuz, gperf, pthash
 //   Keysets:   protocol, stock, keyword, header, mime, letters, headers50, jsreserved, counters, fqcn
 // Omitting a category means "run all" for that category.
 // ============================================================================
@@ -60,7 +60,7 @@ struct BenchFilter {
 BenchFilter parse_filter(const std::string &arg) {
   BenchFilter f;
   static const std::set<std::string> valid_workloads = {"hits", "misses", "mixed"};
-  static const std::set<std::string> valid_methods = {"make_perfect_map", "naive", "unordered_map", "ankerl", "absl", "frozen", "kronuz", "gperf", "pthash"};
+  static const std::set<std::string> valid_methods = {"make_perfect_map", "perfect_hash_new", "naive", "unordered_map", "ankerl", "absl", "frozen", "kronuz", "gperf", "pthash"};
   static const std::set<std::string> valid_keysets = {"protocol", "stock", "keyword", "header", "mime", "letters", "headers50", "jsreserved", "counters", "fqcn"};
 
   size_t start = 0;
@@ -78,6 +78,7 @@ BenchFilter parse_filter(const std::string &arg) {
 }
 
 #include "ConstexprCore/perfect_hash.h"
+#include <perfect_hash_new>
 #include "counters/bench.h"
 
 namespace gperf_protocol {
@@ -146,6 +147,17 @@ void pretty_print(const std::string &name, size_t num_values,
 
 using benchx::build_input;
 
+template <const auto &phf_map>
+struct new_map_of {
+  static constexpr auto keys = [] {
+    std::array<std::string_view, phf_map.size()> result{};
+    for (std::size_t i = 0; i < result.size(); i++) result[i] = phf_map.set_.key_at(i);
+    return result;
+  }();
+  static constexpr auto values = phf_map.values_;
+  static constexpr auto map = perfect_hash_new::make_map_from<keys, values>();
+};
+
 // Generic benchmark: runs PHF, naive, and unordered_map on a given input vector.
 // The compile-time structures are template parameters so that the compiler
 // always sees them as constants, as it would for a global map; passed by
@@ -179,6 +191,24 @@ void bench_workload(const std::string &label,
     volatile auto sum = std::accumulate(results.begin(), results.end(), 0); // prevent optimization
     if (describe) {
       std::println("  {}", phf_map.algorithm_description());
+    }
+  }
+
+  // perfect_hash_new, built from the same keys and values
+  if (filter.run_method("perfect_hash_new")) {
+    static constexpr const auto &new_map = new_map_of<phf_map>::map;
+    gen.seed(42);
+    auto new_fn = [&]() {
+      for (size_t i = 0; i < input.size(); i++) {
+        auto opt = new_map.lookup(input[i]);
+        if (opt) results[i] = static_cast<int>(*opt);
+      }
+    };
+    pretty_print(label + " perfect_hash_new (" + std::string(new_map.algorithm_name()) + ")", num_strings,
+                 shuffle_bench(new_fn, shuffle));
+    volatile auto sum = std::accumulate(results.begin(), results.end(), 0); // prevent optimization
+    if (describe) {
+      std::println("  {}", new_map.algorithm_description());
     }
   }
 
@@ -1081,9 +1111,8 @@ auto gperf_fqcn_fn = [](std::string_view s) -> std::optional<int> {
 // Verification
 // ============================================================================
 
-template <typename PHFMap, typename NaiveFn, typename FrozenMap, typename KronuzPHF, typename GperfFn>
+template <const auto &phf_map, typename NaiveFn, typename FrozenMap, typename KronuzPHF, typename GperfFn>
 bool verify_keyset(const std::string &name,
-                   const PHFMap &phf_map,
                    NaiveFn naive_fn,
                    const FrozenMap &frozen_map,
                    const KronuzPHF &kronuz_phf,
@@ -1121,6 +1150,18 @@ bool verify_keyset(const std::string &name,
     } else {
       if (phf_result)
         fail(std::format("make_perfect_map: false positive for miss key '{}'", key));
+    }
+
+    // perfect_hash_new
+    auto new_result = new_map_of<phf_map>::map.lookup(key);
+    if (is_hit) {
+      if (!new_result)
+        fail(std::format("perfect_hash_new: missed hit key '{}'", key));
+      else if (static_cast<int>(*new_result) != ref_val)
+        fail(std::format("perfect_hash_new: key '{}' got {} expected {}", key, static_cast<int>(*new_result), ref_val));
+    } else {
+      if (new_result)
+        fail(std::format("perfect_hash_new: false positive for miss key '{}'", key));
     }
 
     // naive
@@ -1197,7 +1238,7 @@ int main(int argc, char *argv[]) {
       std::println("  --help, -h         Show this help message\n");
       std::println("Filter tokens (mix and match):");
       std::println("  Workloads: hits, misses, mixed");
-      std::println("  Methods:   make_perfect_map, naive, unordered_map, ankerl, absl, frozen, kronuz, gperf, pthash");
+      std::println("  Methods:   make_perfect_map, perfect_hash_new, naive, unordered_map, ankerl, absl, frozen, kronuz, gperf, pthash");
       std::println("  Keysets:   protocol, stock, keyword, header, mime, letters, headers50, jsreserved, counters, fqcn\n");
       std::println("Omitting a category runs all values for that category.\n");
       std::println("Examples:");
@@ -1250,10 +1291,10 @@ int main(int argc, char *argv[]) {
   if (verify) {
     std::println("\n=== Verification ===");
     bool all_ok = true;
-    all_ok &= verify_keyset("URL Protocols", protocol_phf, protocol_naive, protocol_frozen, protocol_kronuz, gperf_protocol,
+    all_ok &= verify_keyset<protocol_phf>("URL Protocols", protocol_naive, protocol_frozen, protocol_kronuz, gperf_protocol,
       {"http","https","ftp","ws","wss","file"},
       {"ssh","telnet","mailto","data","blob","urn"});
-    all_ok &= verify_keyset("S&P 100 Tickers", ticker_phf, ticker_naive, ticker_frozen, ticker_kronuz, gperf_stock,
+    all_ok &= verify_keyset<ticker_phf>("S&P 100 Tickers", ticker_naive, ticker_frozen, ticker_kronuz, gperf_stock,
       {"AAPL","ABBV","ABT","ACN","ADBE","AIG","AMD","AMGN","AMT","AMZN",
        "AVGO","AXP","BA","BAC","BK","BKNG","BLK","BMY","C","CAT",
        "CHTR","CL","CMCSA","COF","COP","COST","CRM","CSCO","CVS","CVX",
@@ -1266,12 +1307,12 @@ int main(int argc, char *argv[]) {
        "TSLA","TXN","UNH","UNP","UPS","USB","V","VZ","WFC","WMT"},
       {"RIVN","PLTR","SNAP","UBER","LYFT","COIN","HOOD","DKNG","SOFI","RBLX",
        "ROKU","ZM","ABNB","DASH","CRWD","NET","SNOW","DDOG","MDB","PATH"});
-    all_ok &= verify_keyset("C++ Keywords", keyword_phf, keyword_naive, keyword_frozen, keyword_kronuz, gperf_keyword,
+    all_ok &= verify_keyset<keyword_phf>("C++ Keywords", keyword_naive, keyword_frozen, keyword_kronuz, gperf_keyword,
       {"auto","bool","break","case","char","class","const",
        "do","double","else","enum","float","for","goto","if"},
       {"int","void","return","while","switch","struct","static",
        "extern","inline","virtual","public","private","throw","try","catch"});
-    all_ok &= verify_keyset("HTTP Headers", header_phf, header_naive, header_frozen, header_kronuz, gperf_header,
+    all_ok &= verify_keyset<header_phf>("HTTP Headers", header_naive, header_frozen, header_kronuz, gperf_header,
       {"Accept","Accept-Encoding","Authorization","Cache-Control",
        "Connection","Content-Length","Content-Type","Cookie",
        "Date","Host","If-None-Match","Location","Origin","Referer",
@@ -1279,7 +1320,7 @@ int main(int argc, char *argv[]) {
       {"X-Request-Id","Forwarded","Alt-Svc","DNT","Upgrade-Insecure-Requests",
        "X-Frame-Options","Content-Security-Policy","Strict-Transport-Security",
        "Pragma","Warning"});
-    all_ok &= verify_keyset("MIME Types", mime_phf, mime_naive, mime_frozen, mime_kronuz, gperf_mime,
+    all_ok &= verify_keyset<mime_phf>("MIME Types", mime_naive, mime_frozen, mime_kronuz, gperf_mime,
       {"text/html","text/plain","text/css","application/json",
        "application/xml","application/pdf","application/zip",
        "image/png","image/jpeg","image/gif","image/webp",
@@ -1287,12 +1328,12 @@ int main(int argc, char *argv[]) {
       {"text/xml","text/csv","application/gzip","application/wasm",
        "image/avif","image/tiff","audio/ogg","video/webm",
        "font/otf","application/x-www-form-urlencoded"});
-    all_ok &= verify_keyset("Letters a-z", letters_phf, letters_naive, letters_frozen, letters_kronuz, gperf_letters,
+    all_ok &= verify_keyset<letters_phf>("Letters a-z", letters_naive, letters_frozen, letters_kronuz, gperf_letters,
       {"a","b","c","d","e","f","g","h","i","j","k","l","m",
        "n","o","p","q","r","s","t","u","v","w","x","y","z"},
       {"A","B","1","!","aa","zz","0","ab","yz","mn",
        "?","@","+","-","_",".","/","~","*","$"});
-    all_ok &= verify_keyset("HTTP Headers 50", headers50_phf, headers50_naive, headers50_frozen, headers50_kronuz, gperf_headers50,
+    all_ok &= verify_keyset<headers50_phf>("HTTP Headers 50", headers50_naive, headers50_frozen, headers50_kronuz, gperf_headers50,
       {"Accept","Accept-Charset","Accept-Encoding","Accept-Language",
        "Accept-Ranges","Age","Allow","Authorization",
        "Cache-Control","Connection","Content-Encoding","Content-Language",
@@ -1309,7 +1350,7 @@ int main(int argc, char *argv[]) {
       {"X-Request-Id","Forwarded","Alt-Svc","DNT","Upgrade-Insecure-Requests",
        "X-Frame-Options","Content-Security-Policy","Strict-Transport-Security",
        "Access-Control-Allow-Origin","Content-MD5"});
-    all_ok &= verify_keyset("JavaScript Reserved Words", jsreserved_phf, jsreserved_naive, jsreserved_frozen, jsreserved_kronuz, gperf_jsreserved_fn,
+    all_ok &= verify_keyset<jsreserved_phf>("JavaScript Reserved Words", jsreserved_naive, jsreserved_frozen, jsreserved_kronuz, gperf_jsreserved_fn,
       {"await","break","case","catch","class","const","continue","debugger","default","delete",
        "do","else","enum","export","extends","false","finally","for","function","if",
        "import","in","instanceof","new","null","return","super","switch","this","throw",
@@ -1317,12 +1358,12 @@ int main(int argc, char *argv[]) {
        "package","private","protected","public","static"},
       {"let","console","alert","document","window","Array","Object","String","Number","Boolean",
        "undefined","NaN","Infinity","Math","Date","RegExp","JSON","Promise","async","arguments"});
-    all_ok &= verify_keyset("Counters", counters_phf, counters_naive, counters_frozen, counters_kronuz, gperf_counters_fn,
+    all_ok &= verify_keyset<counters_phf>("Counters", counters_naive, counters_frozen, counters_kronuz, gperf_counters_fn,
       {"total_items","successful_operations","failed_operations","warnings","errors",
        "retries","bytes_processed","records_read","records_matched","records_written"},
       {"records_validated","total_bytes","processed_bytes","failed_requests","invalid_records",
        "total_records","matched_records","written_records","ok_count","error_count"});
-    all_ok &= verify_keyset("Java FQCNs", fqcn_phf, fqcn_naive, fqcn_frozen, fqcn_kronuz, gperf_fqcn_fn,
+    all_ok &= verify_keyset<fqcn_phf>("Java FQCNs", fqcn_naive, fqcn_frozen, fqcn_kronuz, gperf_fqcn_fn,
       std::vector<std::string_view>(fqcn_keys.begin(), fqcn_keys.end()),
       std::vector<std::string_view>(fqcn_miss_keys.begin(), fqcn_miss_keys.end()));
     return all_ok ? 0 : 1;
