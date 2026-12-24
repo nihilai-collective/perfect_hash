@@ -1,6 +1,8 @@
 
 LEGS_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/legs.json"
 
+WORKFLOW_FILE="${WORKFLOW_FILE:-Benchmark.yml}"
+
 leg_names() {
   jq -r '.[].name' "$LEGS_FILE"
 }
@@ -58,7 +60,7 @@ cancel_run() {
 }
 
 list_leg_runs() {
-  gh run list --repo "$GITHUB_REPOSITORY" --workflow Benchmark.yml --branch "$GITHUB_REF_NAME" \
+  gh run list --repo "$GITHUB_REPOSITORY" --workflow "$WORKFLOW_FILE" --branch "$GITHUB_REF_NAME" \
     --event workflow_dispatch --created ">=$1" --limit 1000 --json databaseId,displayTitle,status,conclusion,createdAt
 }
 

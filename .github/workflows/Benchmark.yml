@@ -23,6 +23,12 @@ on:
   push:
     branches:
       - perfect_hash_opt
+    paths:
+      - CMakeLists.txt
+      - benchmarks/**
+      - include/**
+      - perfect_hash_new/**
+      - tests/**
 
 jobs:
   Plan:
@@ -177,8 +183,9 @@ jobs:
         run: |
           mkdir -p results
           VERSION=$($CXX_BIN --version | head -1)
+          CPU=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//;s/ *$//')
           for arch in x86-64 x86-64-v4; do
-            python3 shell/run-benchmarks.py --binary "Build-$arch/benchmarks/bench_protocol" --title "$LEG, -march=$arch ($VERSION)" --output "results/$COMPILER-$arch.md"
+            python3 shell/run-benchmarks.py --binary "Build-$arch/benchmarks/bench_protocol" --title "$LEG, -march=$arch, $CPU ($VERSION)" --output "results/$COMPILER-$arch.md"
           done
           cat results/*.md >> "$GITHUB_STEP_SUMMARY"
 
