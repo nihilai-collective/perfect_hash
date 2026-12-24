@@ -109,7 +109,7 @@ jobs:
       - name: Reject non-target CPU runners
         id: cpu
         run: |
-          EXPECTED="XEON(R) 6973P-C"
+          EXPECTED="INTEL(R) XEON(R) 6975P-C"
           CPU=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//;s/ *$//')
           echo "CPU: $CPU"
           if [[ "${CPU^^}" != *"$EXPECTED"* ]]; then
