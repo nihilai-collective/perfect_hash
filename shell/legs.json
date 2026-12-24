@@ -1,0 +1,4 @@
+[
+  { "os": "ubuntu-latest", "compiler": "clang", "name": "Linux Clang" },
+  { "os": "ubuntu-latest", "compiler": "gcc", "name": "Linux GCC" }
+]
