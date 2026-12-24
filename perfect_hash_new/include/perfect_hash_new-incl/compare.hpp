@@ -106,6 +106,27 @@ namespace perfect_hash_new::internal {
 
 	template<uint64_t span> inline constexpr sliding_mask<span> slidingMask{};
 
+	template<lookup_plan plan> struct feature_masks {
+		uint64_t words[plan.maxLength + 1]{};
+
+		consteval feature_masks() noexcept {
+			for (uint64_t x{ plan.featureOffset + 1 }; x <= plan.maxLength; ++x) {
+				words[x] = x - plan.featureOffset >= 8 ? ~0ull : (1ull << (8 * (x - plan.featureOffset))) - 1;
+			}
+		}
+	};
+
+	template<lookup_plan plan> inline constexpr feature_masks<plan> featureMasks{};
+
+	template<typename value_type> PERFECT_HASH_NEW_INLINE const value_type* selectTable(uint64_t length, const value_type* matching, const value_type* other) noexcept {
+#if defined(__GNUC__) && defined(__x86_64__)
+		__asm__("cmpq $1, %[length]\n\tcmovneq %[other], %[matching]" : [matching] "+r"(matching) : [length] "r"(length), [other] "r"(other) : "cc");
+		return matching;
+#else
+		return length == 1 ? matching : other;
+#endif
+	}
+
 	template<uint64_t span> PERFECT_HASH_NEW_INLINE bool crossesPage(const char* data) noexcept {
 		return (reinterpret_cast<uintptr_t>(data) & 4095) > 4096 - span;
 	}
