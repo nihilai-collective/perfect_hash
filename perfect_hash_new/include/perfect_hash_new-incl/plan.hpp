@@ -42,6 +42,7 @@ namespace perfect_hash_new::internal {
 		feature_types feature{};
 		hash_types hash{};
 		bool checkLength{};
+		bool shortKeysDiffer{};
 		char fillByte{};
 	};
 
@@ -110,11 +111,11 @@ namespace perfect_hash_new::internal {
 	}
 
 	constexpr bool lengthPicksMask(const lookup_plan& plan) noexcept {
-		return plan.compare != compare_types::windows && plan.feature == feature_types::word;
+		return plan.compare != compare_types::windows && (plan.feature == feature_types::word || (plan.feature == feature_types::front && plan.shortKeysDiffer));
 	}
 
 	constexpr uint64_t shortestProbe(const lookup_plan& plan) noexcept {
-		return lengthPicksMask(plan) ? 0 : plan.minLength;
+		return lengthPicksMask(plan) && plan.feature == feature_types::word ? 0 : plan.minLength;
 	}
 
 	constexpr uint64_t spanFor(const lookup_plan& plan) noexcept {
@@ -327,9 +328,26 @@ namespace perfect_hash_new::internal {
 			return false;
 		}
 
+		consteval bool shortKeysDiffer(const lookup_plan& plan) const {
+			for (uint64_t x{ 0 }; x < keyCount; ++x) {
+				if (rowSurvivesMask(x, plan.minLength - 1)) {
+					return false;
+				}
+			}
+			return true;
+		}
+
 		consteval bool searchFeatures(lookup_plan& plan) {
-			plan.featureSize = std::bit_floor(plan.minLength < 8 ? plan.minLength : 8);
+			plan.featureSize	 = std::bit_floor(plan.minLength < 8 ? plan.minLength : 8);
+			plan.featureOffset	 = 0;
+			plan.shortKeysDiffer = shortKeysDiffer(plan);
 			if (plan.compare == compare_types::masked_word) {
+				if (plan.hash == hash_types::bit_window && plan.shortKeysDiffer) {
+					plan.feature = feature_types::front;
+					if (searchLengthShifts(plan)) {
+						return true;
+					}
+				}
 				plan.feature = feature_types::word;
 				if (searchLengthShifts(plan)) {
 					return true;

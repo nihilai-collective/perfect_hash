@@ -28,6 +28,8 @@ static constexpr auto protocols = makeList("http"sv, "https"sv, "ftp"sv, "ws"sv,
 static constexpr auto letters	= makeList("a"sv, "b"sv, "c"sv, "z"sv, "\0"sv);
 static constexpr auto ranged	= makeList("b"sv, "a"sv, "d"sv, "c"sv);
 static constexpr auto topBytes	= makeList("\xFE"sv, "\xFF"sv);
+static constexpr auto fronts	= makeList("do"sv, "case"sv, "char"sv, "a\0"sv, "bool"sv);
+static constexpr auto fronts2	= makeList("do"sv, "case"sv, "char"sv, "double"sv, "bool"sv);
 static constexpr auto shorts	= makeList("a"sv, "ab"sv, "abc"sv, "abcd"sv, "abcde"sv, "abcdefgh"sv);
 static constexpr auto nuls		= makeList("a"sv, "a\0"sv, "a\0\0"sv, "\0"sv, "\0\0"sv, "b\0c"sv);
 static constexpr auto tight		= makeList("ab"sv, "abc"sv, "abcd"sv, "zz"sv);
@@ -129,6 +131,8 @@ int32_t main() {
 	tester<ranged>::impl("ranged");
 	tester<topBytes>::impl("topBytes");
 	tester<shorts>::impl("shorts");
+	tester<fronts>::impl("fronts");
+	tester<fronts2>::impl("fronts2");
 	tester<nuls>::impl("nuls");
 	tester<tight>::impl("tight");
 	tester<eights>::impl("eights");

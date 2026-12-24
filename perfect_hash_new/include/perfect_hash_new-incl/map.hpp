@@ -162,8 +162,8 @@ namespace perfect_hash_new {
 					length = selected.length;
 				}
 				if constexpr (plan.compare == internal::compare_types::masked_word) {
-					const uint64_t word{ internal::loadMaskedWord(data, length) };
-					const uint64_t slot{ slotOf(word, data, length) };
+					const auto [word, front]{ internal::loadMaskedWord<plan.featureSize>(data, length) };
+					const uint64_t slot{ slotOf(plan.feature == internal::feature_types::front || plan.feature == internal::feature_types::front_back ? front : word, data, length) };
 					return finish(internal::loadUnsigned<8>(rows[slot].data()) == word, slot, length);
 				} else if constexpr (plan.compare == internal::compare_types::masked_chunk) {
 					return findMaskedChunks(data, length);
@@ -242,7 +242,7 @@ namespace perfect_hash_new {
 		static PERFECT_HASH_NEW_INLINE uint64_t slotOf(uint64_t word, const char* data, uint64_t length) noexcept {
 			uint64_t first{ word };
 			uint64_t back{};
-			if constexpr (plan.feature == internal::feature_types::front || plan.feature == internal::feature_types::front_back) {
+			if constexpr (plan.compare != internal::compare_types::masked_word && (plan.feature == internal::feature_types::front || plan.feature == internal::feature_types::front_back)) {
 				first = internal::loadUnsigned<plan.featureSize>(data + plan.featureOffset);
 			} else if constexpr (plan.feature == internal::feature_types::back) {
 				first = internal::loadUnsigned<plan.featureSize>(data + length - plan.featureSize - plan.featureOffset);
@@ -305,7 +305,7 @@ namespace perfect_hash_new {
 			if (key.size() == 0) [[unlikely]] {
 				return std::nullopt;
 			}
-			const uint64_t index{ internal::byteAndLength(static_cast<uint8_t>(key.data()[0]), key.size()) - lowestByte };
+			const uint64_t index{ internal::rangeIndex<lowestByte>(static_cast<uint8_t>(key.data()[0]), key.size()) };
 			if (index >= keyCount) {
 				return std::nullopt;
 			}

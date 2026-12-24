@@ -136,15 +136,17 @@ namespace perfect_hash_new::internal {
 #endif
 	}
 
-	PERFECT_HASH_NEW_INLINE constexpr uint64_t byteAndLength(uint64_t byte, uint64_t length) noexcept {
+	template<uint64_t lowestByte> PERFECT_HASH_NEW_INLINE constexpr uint64_t rangeIndex(uint64_t byte, uint64_t length) noexcept {
 #if defined(__GNUC__) && defined(__x86_64__)
 		if !consteval {
-			uint64_t scaled;
-			__asm__("leaq -8(,%[length],8), %[scaled]\n\tleaq (,%[scaled],8), %[scaled]" : [scaled] "=r"(scaled) : [length] "r"(length));
-			return byte + scaled * 4;
+			uint64_t index;
+			__asm__("leaq -8(,%[length],8), %[index]\n\tleaq (,%[index],8), %[index]\n\tleaq %c[offset](%[byte],%[index],4), %[index]"
+				: [index] "=&r"(index)
+				: [length] "r"(length), [byte] "r"(byte), [offset] "i"(-static_cast<int64_t>(lowestByte)));
+			return index;
 		}
 #endif
-		return byte + ((length - 1) << 8);
+		return byte + ((length - 1) << 8) - lowestByte;
 	}
 
 	template<uint64_t span> PERFECT_HASH_NEW_INLINE bool crossesPage(const char* data) noexcept {
@@ -155,11 +157,17 @@ namespace perfect_hash_new::internal {
 		return reinterpret_cast<const char*>(reinterpret_cast<uintptr_t>(data) + offset);
 	}
 
-	PERFECT_HASH_NEW_NO_SANITIZE PERFECT_HASH_NEW_INLINE uint64_t loadMaskedWord(const char* data, uint64_t length) noexcept {
+	struct word_and_front {
+		uint64_t word;
+		uint64_t front;
+	};
+
+	template<uint64_t frontSize> PERFECT_HASH_NEW_NO_SANITIZE PERFECT_HASH_NEW_INLINE word_and_front loadMaskedWord(const char* data, uint64_t length) noexcept {
 		if (crossesPage<8>(data)) [[unlikely]] {
-			return loadUnsigned<8>(offsetPointer(data, length - 8)) >> ((64 - 8 * length) & 63) & wordMasks[length];
+			const uint64_t word{ loadUnsigned<8>(offsetPointer(data, length - 8)) >> ((64 - 8 * length) & 63) & wordMasks[length] };
+			return { word, word & wordMasks[frontSize] };
 		}
-		return loadUnsigned<8>(data) & wordMasks[length];
+		return { loadUnsigned<8>(data) & wordMasks[length], loadUnsigned<frontSize>(data) };
 	}
 
 	PERFECT_HASH_NEW_INLINE bool isZero(uint64_t value) noexcept {
