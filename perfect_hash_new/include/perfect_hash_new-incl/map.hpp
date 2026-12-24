@@ -83,6 +83,9 @@ namespace perfect_hash_new {
 			for (char& value: filler) {
 				value = plan.fillByte;
 			}
+			for (uint16_t& value: lengths) {
+				value = 0xFFFF;
+			}
 			std::array<bool, plan.tableSize> used{};
 			for (uint64_t x{ 0 }; x < keyCount; ++x) {
 				std::array<char, paddedLength> padded{};
@@ -95,7 +98,7 @@ namespace perfect_hash_new {
 				}
 				used[slot]	 = true;
 				values[slot] = valuesNew[x];
-				storeRow(slot, padded);
+				rows[slot] = makeRow(padded);
 				if constexpr (plan.checkLength) {
 					lengths[slot] = static_cast<uint16_t>(keysNew[x].size());
 				}
@@ -146,7 +149,18 @@ namespace perfect_hash_new {
 			if consteval {
 				return findSlotConsteval(key);
 			} else {
-				const auto [data, length] = internal::selectKey<plan.minLength, plan.maxLength>(key, filler.data());
+				const char* data{ key.data() };
+				uint64_t length{ key.size() };
+				if constexpr (internal::lengthPicksMask(plan)) {
+					if (length == 0) [[unlikely]] {
+						return internal::noMatch;
+					}
+					length = internal::zeroIfTooLong<plan.maxLength>(length);
+				} else {
+					const internal::key_window selected{ internal::selectKey<plan.minLength, plan.maxLength>(key, filler.data()) };
+					data   = selected.data;
+					length = selected.length;
+				}
 				if constexpr (plan.compare == internal::compare_types::masked_word) {
 					const uint64_t word{ internal::loadMaskedWord(data, length) };
 					const uint64_t slot{ slotOf(word, data, length) };
@@ -173,10 +187,12 @@ namespace perfect_hash_new {
 			}
 		}
 
-		consteval void storeRow(uint64_t slot, const std::array<char, paddedLength>& source) noexcept {
+		static consteval std::array<char, plan.rowSize> makeRow(const std::array<char, paddedLength>& source) noexcept {
+			std::array<char, plan.rowSize> row{};
 			for (uint64_t x{ 0 }; x < plan.rowSize; ++x) {
-				rows[slot][x] = rowSource(x) < paddedLength ? source[rowSource(x)] : char{};
+				row[x] = rowSource(x) < paddedLength ? source[rowSource(x)] : char{};
 			}
+			return row;
 		}
 
 		consteval void poisonEmptyRows(const std::array<bool, plan.tableSize>& used) {
@@ -187,13 +203,17 @@ namespace perfect_hash_new {
 			if (!picker.impl(plan)) {
 				throw "perfect_hash_new: could not make every empty slot unreachable";
 			}
+			std::array<std::array<char, plan.rowSize>, internal::poison_picker::maxCandidates> poisonRows{};
+			for (uint64_t x{ 0 }; x < poisonRows.size(); ++x) {
+				std::array<char, paddedLength> poison{};
+				for (uint64_t y{ 0 }; y < plan.maxLength; ++y) {
+					poison[y] = internal::poison_picker::byteFor(x, y);
+				}
+				poisonRows[x] = makeRow(poison);
+			}
 			for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
 				if (!used[x]) {
-					std::array<char, paddedLength> poison{};
-					for (uint64_t y{ 0 }; y < plan.maxLength; ++y) {
-						poison[y] = internal::poison_picker::byteFor(picker.choices[x], y);
-					}
-					storeRow(x, poison);
+					rows[x] = poisonRows[picker.choices[x]];
 				}
 			}
 		}

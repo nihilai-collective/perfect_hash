@@ -92,6 +92,15 @@ namespace perfect_hash_new::internal {
 		return { data, length };
 	}
 
+	template<uint64_t maxLength> PERFECT_HASH_NEW_INLINE uint64_t zeroIfTooLong(uint64_t length) noexcept {
+#if defined(__GNUC__) && defined(__x86_64__)
+		__asm__("cmpq %[limit], %[length]\n\tcmovaeq %[zero], %[length]" : [length] "+r"(length) : [zero] "r"(0ull), [limit] "e"(maxLength + 1) : "cc");
+		return length;
+#else
+		return length > maxLength ? 0 : length;
+#endif
+	}
+
 	inline constexpr uint64_t wordMasks[9]{ 0x0ull, 0xFFull, 0xFFFFull, 0xFFFFFFull, 0xFFFFFFFFull, 0xFFFFFFFFFFull, 0xFFFFFFFFFFFFull, 0xFFFFFFFFFFFFFFull, ~0ull };
 
 	template<uint64_t span> struct sliding_mask {
@@ -148,7 +157,7 @@ namespace perfect_hash_new::internal {
 
 	PERFECT_HASH_NEW_NO_SANITIZE PERFECT_HASH_NEW_INLINE uint64_t loadMaskedWord(const char* data, uint64_t length) noexcept {
 		if (crossesPage<8>(data)) [[unlikely]] {
-			return loadUnsigned<8>(offsetPointer(data, length - 8)) >> (64 - 8 * length);
+			return loadUnsigned<8>(offsetPointer(data, length - 8)) >> ((64 - 8 * length) & 63) & wordMasks[length];
 		}
 		return loadUnsigned<8>(data) & wordMasks[length];
 	}

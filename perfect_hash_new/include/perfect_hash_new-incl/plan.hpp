@@ -109,12 +109,20 @@ namespace perfect_hash_new::internal {
 		return mixFeature(plan, first, back, length);
 	}
 
+	constexpr bool lengthPicksMask(const lookup_plan& plan) noexcept {
+		return plan.compare != compare_types::windows && plan.feature == feature_types::word;
+	}
+
+	constexpr uint64_t shortestProbe(const lookup_plan& plan) noexcept {
+		return lengthPicksMask(plan) ? 0 : plan.minLength;
+	}
+
 	constexpr uint64_t spanFor(const lookup_plan& plan) noexcept {
 		return plan.maxLength < 16 ? 16 : plan.maxLength;
 	}
 
 	struct poison_picker {
-		static constexpr uint64_t maxCandidates{ 1024 };
+		static constexpr uint64_t maxCandidates{ 32 };
 
 		std::array<uint16_t, maxTableBytes / 8> choices{};
 		std::array<bool, maxTableBytes / 8> used{};
@@ -122,10 +130,11 @@ namespace perfect_hash_new::internal {
 		uint64_t remaining{};
 
 		static constexpr char byteFor(uint64_t candidate, uint64_t index) noexcept {
-			return static_cast<char>(255 - candidate % 255 + (candidate / 255) * index);
+			return static_cast<char>(255 - candidate * 5 + (candidate & 3) * index);
 		}
 
 		consteval bool impl(const lookup_plan& plan) {
+			const bool masked{ plan.compare != compare_types::windows };
 			remaining = 0;
 			for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
 				remaining += used[x] ? 0 : 1;
@@ -134,8 +143,11 @@ namespace perfect_hash_new::internal {
 				for (uint64_t x{ 0 }; x < plan.maxLength; ++x) {
 					row[x] = byteFor(candidate, x);
 				}
+				if (masked && row[plan.maxLength - 1] == 0) {
+					continue;
+				}
 				std::array<bool, maxTableBytes / 8> reachable{};
-				for (uint64_t length{ plan.minLength }; length <= plan.maxLength; ++length) {
+				for (uint64_t length{ masked ? plan.maxLength : plan.minLength }; length <= plan.maxLength; ++length) {
 					reachable[slotFor(plan, featureOf(plan, row.data(), length))] = true;
 				}
 				for (uint64_t x{ 0 }; x < plan.tableSize; ++x) {
@@ -166,13 +178,22 @@ namespace perfect_hash_new::internal {
 
 	template<uint64_t keyCount, uint64_t paddedLength> struct planner {
 		key_rows<keyCount, paddedLength> keys;
-		std::array<uint64_t, keyCount> values{};
-		std::array<uint32_t, maxTableBytes / 8> stamps{};
+		uint64_t probes[keyCount * (paddedLength + 1)]{};
+		uint64_t probeEnds[keyCount]{};
+		uint64_t values[keyCount]{};
+		uint32_t stamps[maxTableBytes / 8]{};
 		uint32_t stamp{};
+		bool probesReady{};
 
-		consteval bool collectDistinct(const lookup_plan& plan) {
+		consteval void collectValues(const lookup_plan& plan) {
+			probesReady = false;
 			for (uint64_t x{ 0 }; x < keyCount; ++x) {
 				values[x] = featureOf(plan, keys.rows[x].data(), keys.lengths[x]);
+			}
+		}
+
+		consteval bool valuesAreDistinct() const {
+			for (uint64_t x{ 0 }; x < keyCount; ++x) {
 				for (uint64_t y{ 0 }; y < x; ++y) {
 					if (values[x] == values[y]) {
 						return false;
@@ -203,14 +224,28 @@ namespace perfect_hash_new::internal {
 			return true;
 		}
 
-		consteval bool lengthIsImplied(const lookup_plan& plan) const {
+		consteval void collectProbes(const lookup_plan& plan) {
+			uint64_t count{};
+			for (uint64_t x{ 0 }; x < keyCount; ++x) {
+				for (uint64_t length{ shortestProbe(plan) }; length <= plan.maxLength; ++length) {
+					if (length != keys.lengths[x] && (plan.compare == compare_types::windows || rowSurvivesMask(x, length))) {
+						probes[count++] = featureOf(plan, keys.rows[x].data(), length);
+					}
+				}
+				probeEnds[x] = count;
+			}
+			probesReady = true;
+		}
+
+		consteval bool lengthIsImplied(const lookup_plan& plan) {
+			if (!probesReady) {
+				collectProbes(plan);
+			}
+			uint64_t probe{};
 			for (uint64_t x{ 0 }; x < keyCount; ++x) {
 				const uint64_t slot{ slotFor(plan, values[x]) };
-				for (uint64_t length{ plan.minLength }; length <= plan.maxLength; ++length) {
-					if (length == keys.lengths[x] || (plan.compare != compare_types::windows && !rowSurvivesMask(x, length))) {
-						continue;
-					}
-					if (slotFor(plan, featureOf(plan, keys.rows[x].data(), length)) == slot) {
+				for (; probe < probeEnds[x]; ++probe) {
+					if (slotFor(plan, probes[probe]) == slot) {
 						return false;
 					}
 				}
@@ -240,13 +275,22 @@ namespace perfect_hash_new::internal {
 		}
 
 		consteval bool searchBitWindows(lookup_plan& plan) {
-			if (!collectDistinct(plan)) {
-				return false;
+			collectValues(plan);
+			uint64_t widest{ std::bit_ceil(keyCount) };
+			while (widest * 2 * plan.rowSize <= maxTableBytes && widest * 2 <= maxWindowSlots) {
+				widest *= 2;
 			}
-			for (uint64_t size{ std::bit_ceil(keyCount) }; size * plan.rowSize <= maxTableBytes && size <= maxWindowSlots; size *= 2) {
+			std::array<bool, 64> separates{};
+			plan.tableSize = widest;
+			bool any{ false };
+			for (plan.bitShift = 0; plan.bitShift < 64; ++plan.bitShift) {
+				separates[plan.bitShift] = isPerfect(plan);
+				any						 = any || separates[plan.bitShift];
+			}
+			for (uint64_t size{ std::bit_ceil(keyCount) }; any && size <= widest; size *= 2) {
 				plan.tableSize = size;
 				for (plan.bitShift = 0; plan.bitShift < 64; ++plan.bitShift) {
-					if (accepts(plan)) {
+					if (separates[plan.bitShift] && accepts(plan)) {
 						return true;
 					}
 				}
@@ -256,7 +300,8 @@ namespace perfect_hash_new::internal {
 		}
 
 		consteval bool searchMultipliers(lookup_plan& plan) {
-			if (!collectDistinct(plan)) {
+			collectValues(plan);
+			if (!valuesAreDistinct()) {
 				return false;
 			}
 			for (uint64_t size{ std::bit_ceil(keyCount) }; size * plan.rowSize <= maxTableBytes && size <= keyCount * 64; size *= 2) {

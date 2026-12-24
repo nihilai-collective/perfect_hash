@@ -36,6 +36,8 @@ static constexpr auto headers	= makeList("Accept"sv, "Accept-Encoding"sv, "Autho
 	  "Content-Encoding"sv, "Content-Language"sv, "Content-Location"sv, "Proxy-Authenticate"sv, "Proxy-Authorization"sv);
 static constexpr auto longs		= makeList("java.util.concurrent.ConcurrentHashMap"sv, "java.util.concurrent.atomic.AtomicLong"sv, "org.springframework.context.ApplicationContext"sv,
 		"com.fasterxml.jackson.databind.ObjectMapper"sv, "java.util.concurrent.TimeUnit"sv, "java.nio.charset.StandardCharsets"sv);
+static constexpr auto zeros		= makeList("\0\0\0"sv, "abc"sv, "ab"sv, "q"sv, "hello"sv);
+static constexpr auto mediums	= makeList("a"sv, "abcdefghijk"sv, "abcdefghijX"sv, "zq"sv, "\0\0"sv, "abcdefghijklmno"sv);
 static constexpr auto spread	= makeList("abcdefghijklmnop"sv, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"sv);
 static constexpr auto single	= makeList("only"sv);
 
@@ -134,6 +136,8 @@ int32_t main() {
 	tester<longs>::impl("longs");
 	tester<single>::impl("single");
 	tester<spread>::impl("spread");
+	tester<zeros>::impl("zeros");
+	tester<mediums>::impl("mediums");
 	std::printf("%llu checks, %llu failures\n", static_cast<unsigned long long>(checks), static_cast<unsigned long long>(failures));
 	return failures == 0 ? 0 : 1;
 }
