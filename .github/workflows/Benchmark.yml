@@ -1,0 +1,269 @@
+name: Benchmark
+run-name: ${{ inputs.leg && format('{0} attempt {1} for run {2}', inputs.leg, inputs.attempt, inputs.parent_run_id) || github.event.head_commit.message || github.workflow }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      leg:
+        description: 'Single build leg to run (leave empty for a full benchmark)'
+        required: false
+        default: ''
+      attempt:
+        description: 'Attempt number of this leg'
+        required: false
+        default: '1'
+      parent_run_id:
+        description: 'Benchmark run that will merge this leg'
+        required: false
+        default: ''
+      sha:
+        description: 'Commit to benchmark'
+        required: false
+        default: ''
+  push:
+    branches:
+      - perfect_hash_opt
+
+jobs:
+  Plan:
+    runs-on: ubuntu-latest
+    outputs:
+      configs: ${{ steps.plan.outputs.configs }}
+      legs: ${{ steps.plan.outputs.legs }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: shell
+
+      - name: Select build legs
+        id: plan
+        env:
+          LEG: ${{ inputs.leg }}
+        run: bash shell/plan.sh
+
+  Dispatch-Legs:
+    runs-on: ubuntu-latest
+    needs: Plan
+    if: inputs.leg == ''
+    permissions:
+      actions: write
+      contents: read
+    strategy:
+      matrix:
+        leg: ${{ fromJSON(needs.Plan.outputs.legs) }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: shell
+
+      - name: Dispatch ${{ matrix.leg }} as its own run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEG: ${{ matrix.leg }}
+        run: bash shell/dispatch-leg.sh "$LEG" 1 "$GITHUB_RUN_ID" "$GITHUB_SHA"
+
+  build:
+    needs: Plan
+    if: inputs.leg != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(needs.Plan.outputs.configs) }}
+
+    runs-on: ${{ matrix.config.os }}
+    outputs:
+      rejected: ${{ steps.cpu.outputs.rejected }}
+    name: Build on ${{ matrix.config.name }}
+    permissions:
+      actions: write
+      contents: read
+
+    env:
+      ATTEMPT: ${{ inputs.attempt }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: shell
+
+      - name: Delete all but the most recent failed ${{ inputs.leg }} attempt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEG: ${{ inputs.leg }}
+          PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+        run: bash shell/prune-leg-attempts.sh "$LEG" "$PARENT_RUN_ID" || true
+
+      - name: Reject non-target CPU runners
+        id: cpu
+        run: |
+          EXPECTED="AMD EPYC 9V45 96-Core Processor"
+          CPU=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//;s/ *$//')
+          echo "CPU: $CPU"
+          if [[ "$CPU" != *"$EXPECTED"* ]]; then
+            echo "rejected=true" >> "$GITHUB_OUTPUT"
+            echo "Landed on $CPU instead of $EXPECTED on attempt $ATTEMPT, aborting so this leg reruns on a different runner." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Harden apt (Linux)
+        if: matrix.config.os == 'ubuntu-latest'
+        run: |
+          echo 'Acquire::Retries "5"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20";' | sudo tee /etc/apt/apt.conf.d/99ci-net
+          [ -f /etc/apt/apt-mirrors.txt ] && echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
+          sudo sed -i 's|http://azure.archive.ubuntu.com|http://archive.ubuntu.com|g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+          sudo apt-get update
+
+      - name: Setup Clang (Linux)
+        if: matrix.config.os == 'ubuntu-latest' && matrix.config.compiler == 'clang'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          CODENAME=$(lsb_release -cs)
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo "deb http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME} main" | sudo tee /etc/apt/sources.list.d/llvm-snapshot.list
+          sudo apt-get update
+          DEV_VERSION=$(grep -h '^Package: clang-[0-9]*$' /var/lib/apt/lists/apt.llvm.org_*_Packages | grep -oP 'clang-\K[0-9]+' | sort -nu | tail -1)
+          [ -n "$DEV_VERSION" ] || { echo "no clang in llvm apt lists"; exit 1; }
+          sudo apt-get install -y clang-$DEV_VERSION lld-$DEV_VERSION
+          test -x /usr/bin/clang++-$DEV_VERSION
+          echo "CXX_BIN=/usr/bin/clang++-$DEV_VERSION" >> $GITHUB_ENV
+          echo "C_BIN=/usr/bin/clang-$DEV_VERSION" >> $GITHUB_ENV
+
+      - name: Setup GCC (Linux)
+        if: matrix.config.os == 'ubuntu-latest' && matrix.config.compiler == 'gcc'
+        timeout-minutes: 10
+        run: |
+          CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          if { curl -fsSL --retry 5 --retry-all-errors --max-time 60 "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2C277A0A352154E5" && curl -fsSL --retry 5 --retry-all-errors --max-time 60 "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x60C317803A41BA51845E371A1E9377A2BA9EF27F"; } | sudo gpg --dearmor -o /usr/share/keyrings/ubuntu-toolchain-r.gpg; then
+            echo "deb [signed-by=/usr/share/keyrings/ubuntu-toolchain-r.gpg] https://ppa.launchpadcontent.net/ubuntu-toolchain-r/test/ubuntu $CODENAME main" | sudo tee /etc/apt/sources.list.d/ubuntu-toolchain-r.list
+          else
+            echo "::warning::toolchain PPA key unreachable, using stock apt GCC"
+          fi
+          if ! sudo apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=60; then
+            echo "::warning::toolchain PPA rejected by apt, using stock apt GCC"
+            sudo rm -f /etc/apt/sources.list.d/ubuntu-toolchain-r.list
+            sudo apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=60
+          fi
+          DEV_VERSION=$(apt-cache search '^g\+\+-[0-9]+$' | awk '{print $1}' | sort -V | tail -n 1 | sed 's/g++-//')
+          sudo apt-get install -y --no-install-recommends gcc-$DEV_VERSION g++-$DEV_VERSION
+          echo "CXX_BIN=/usr/bin/g++-$DEV_VERSION" >> $GITHUB_ENV
+          echo "C_BIN=/usr/bin/gcc-$DEV_VERSION" >> $GITHUB_ENV
+
+      - name: Test
+        run: |
+          cmake -S . -B Build-Tests -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=$CXX_BIN -DPH_BUILD_BENCHMARKS=OFF -DPH_BUILD_EXAMPLES=OFF
+          cmake --build Build-Tests -j "$(nproc)"
+          ctest --test-dir Build-Tests --output-on-failure
+
+      - name: Build baseline and AVX-512 benchmarks
+        run: |
+          for arch in x86-64 x86-64-v4; do
+            cmake -S . -B "Build-$arch" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$C_BIN -DCMAKE_CXX_COMPILER=$CXX_BIN -DCMAKE_CXX_FLAGS="-march=$arch" -DPH_BUILD_TESTS=OFF -DPH_BUILD_EXAMPLES=OFF
+            cmake --build "Build-$arch" --target bench_protocol -j "$(nproc)"
+            "Build-$arch/benchmarks/bench_protocol" --verify
+          done
+
+      - name: Run
+        env:
+          LEG: ${{ matrix.config.name }}
+          COMPILER: ${{ matrix.config.compiler }}
+        run: |
+          mkdir -p results
+          VERSION=$($CXX_BIN --version | head -1)
+          for arch in x86-64 x86-64-v4; do
+            python3 shell/run-benchmarks.py --binary "Build-$arch/benchmarks/bench_protocol" --title "$LEG, -march=$arch ($VERSION)" --output "results/$COMPILER-$arch.md"
+          done
+          cat results/*.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.config.compiler }}
+          path: results
+
+  Relaunch-Leg:
+    runs-on: ubuntu-latest
+    needs: build
+    if: always() && inputs.leg != '' && needs.build.outputs.rejected == 'true' && fromJSON(inputs.attempt) < 100
+    permissions:
+      actions: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: shell
+
+      - name: Dispatch ${{ inputs.leg }} again on a fresh runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEG: ${{ inputs.leg }}
+          ATTEMPT: ${{ inputs.attempt }}
+          PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+          SHA: ${{ inputs.sha }}
+        run: bash shell/relaunch-leg.sh "$LEG" "$ATTEMPT" "$PARENT_RUN_ID" "$SHA"
+
+  Await-Legs:
+    runs-on: ubuntu-latest
+    needs: Dispatch-Legs
+    timeout-minutes: 350
+    permissions:
+      actions: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: shell
+
+      - name: Wait for every leg to succeed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash shell/await-legs.sh
+
+  Cancel-Legs:
+    runs-on: ubuntu-latest
+    needs: [Dispatch-Legs, Await-Legs]
+    if: cancelled() && inputs.leg == ''
+    permissions:
+      actions: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: shell
+
+      - name: Cancel every leg still queued or running
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash shell/cancel-legs.sh
+
+  Collect-Results:
+    runs-on: ubuntu-latest
+    needs: Await-Legs
+    if: inputs.leg == ''
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: shell
+
+      - name: Merge every leg into one summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash shell/collect-results.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: all-results
+          path: results
